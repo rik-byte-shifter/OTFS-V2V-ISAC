@@ -1,0 +1,181 @@
+{
+  "turn_sweep": [
+    {
+      "turn_rate_deg_s": 5.0,
+      "mode": "reactive_beam_power",
+      "predictor": "lag1",
+      "ber": 0.06968892744164593,
+      "mean_af_db": -0.07081158861589641,
+      "azimuth_rmse_deg": 0.08951435925492937,
+      "range_rmse_m": 6.883796546175162
+    },
+    {
+      "turn_rate_deg_s": 5.0,
+      "mode": "pred_beam_power",
+      "predictor": "ml",
+      "ber": 0.49986463507405915,
+      "mean_af_db": -29.69932561642869,
+      "azimuth_rmse_deg": 20.86073928645609,
+      "range_rmse_m": 31.70678484615373
+    },
+    {
+      "turn_rate_deg_s": 5.0,
+      "mode": "pred_beam_power",
+      "predictor": "linear",
+      "ber": 0.0678926099183852,
+      "mean_af_db": -0.008732065012764514,
+      "azimuth_rmse_deg": 0.08951435925492937,
+      "range_rmse_m": 6.17316112925294
+    },
+    {
+      "turn_rate_deg_s": 5.0,
+      "mode": "unified",
+      "predictor": "ml",
+      "ber": 0.4998720186154741,
+      "mean_af_db": -29.69932561642869,
+      "azimuth_rmse_deg": 20.86073928645609,
+      "range_rmse_m": 31.706785142435102
+    },
+    {
+      "turn_rate_deg_s": 5.0,
+      "mode": "unified",
+      "predictor": "linear",
+      "ber": 0.04030897280997966,
+      "mean_af_db": -0.008732065012764514,
+      "azimuth_rmse_deg": 0.08951435925492937,
+      "range_rmse_m": 2.2156332921460553
+    },
+    {
+      "turn_rate_deg_s": 15.0,
+      "mode": "reactive_beam_power",
+      "predictor": "lag1",
+      "ber": 0.0782502211620214,
+      "mean_af_db": -0.5711289234029742,
+      "azimuth_rmse_deg": 0.26854307776478764,
+      "range_rmse_m": 7.35792989695568
+    },
+    {
+      "turn_rate_deg_s": 15.0,
+      "mode": "pred_beam_power",
+      "predictor": "ml",
+      "ber": 0.483698706761534,
+      "mean_af_db": -20.89735758119322,
+      "azimuth_rmse_deg": 15.516147455491897,
+      "range_rmse_m": 31.745890867249962
+    },
+    {
+      "turn_rate_deg_s": 15.0,
+      "mode": "pred_beam_power",
+      "predictor": "linear",
+      "ber": 0.068685867316556,
+      "mean_af_db": -0.06372244359480829,
+      "azimuth_rmse_deg": 0.26854307776478764,
+      "range_rmse_m": 6.223365292629827
+    },
+    {
+      "turn_rate_deg_s": 15.0,
+      "mode": "unified",
+      "predictor": "ml",
+      "ber": 0.483467579540878,
+      "mean_af_db": -20.89735758119322,
+      "azimuth_rmse_deg": 15.516147455491897,
+      "range_rmse_m": 31.748584906315905
+    },
+    {
+      "turn_rate_deg_s": 15.0,
+      "mode": "unified",
+      "predictor": "linear",
+      "ber": 0.04179359817700535,
+      "mean_af_db": -0.06372244359480829,
+      "azimuth_rmse_deg": 0.26854307776478764,
+      "range_rmse_m": 2.306728144705286
+    },
+    {
+      "turn_rate_deg_s": 30.0,
+      "mode": "reactive_beam_power",
+      "predictor": "lag1",
+      "ber": 0.11822116890582457,
+      "mean_af_db": -1.762092519347341,
+      "azimuth_rmse_deg": 0.5370861555295758,
+      "range_rmse_m": 12.214791299381407
+    },
+    {
+      "turn_rate_deg_s": 30.0,
+      "mode": "pred_beam_power",
+      "predictor": "ml",
+      "ber": 0.2771763547679778,
+      "mean_af_db": -12.042185869962355,
+      "azimuth_rmse_deg": 14.081826901902653,
+      "range_rmse_m": 23.223449144780925
+    },
+    {
+      "turn_rate_deg_s": 30.0,
+      "mode": "pred_beam_power",
+      "predictor": "linear",
+      "ber": 0.06996447638815742,
+      "mean_af_db": -0.20930973407124956,
+      "azimuth_rmse_deg": 0.5370861555295758,
+      "range_rmse_m": 6.830814963977538
+    },
+    {
+      "turn_rate_deg_s": 30.0,
+      "mode": "unified",
+      "predictor": "ml",
+      "ber": 0.27183335570770123,
+      "mean_af_db": -12.042185869962355,
+      "azimuth_rmse_deg": 14.081826901902653,
+      "range_rmse_m": 23.397772761695357
+    },
+    {
+      "turn_rate_deg_s": 30.0,
+      "mode": "unified",
+      "predictor": "linear",
+      "ber": 0.043185628082929736,
+      "mean_af_db": -0.20930973407124956,
+      "azimuth_rmse_deg": 0.5370861555295758,
+      "range_rmse_m": 3.539976611402632
+    }
+  ],
+  "brake": [
+    {
+      "mode": "reactive_beam_power",
+      "predictor": "lag1",
+      "ber": 0.0298090935889824,
+      "mean_af_db": 0.0,
+      "range_rmse_m": 48.24605462424169,
+      "velocity_rmse_mps": 16.14767111215132
+    },
+    {
+      "mode": "pred_beam_power",
+      "predictor": "ml",
+      "ber": 0.47095132616075025,
+      "mean_af_db": -23.63681943698337,
+      "range_rmse_m": 75.336665795886,
+      "velocity_rmse_mps": 26.004356259309734
+    },
+    {
+      "mode": "pred_beam_power",
+      "predictor": "linear",
+      "ber": 0.029451818759315927,
+      "mean_af_db": 0.0,
+      "range_rmse_m": 47.37953514696246,
+      "velocity_rmse_mps": 15.888233971462064
+    },
+    {
+      "mode": "unified",
+      "predictor": "ml",
+      "ber": 0.47203469305563545,
+      "mean_af_db": -23.63681943698337,
+      "range_rmse_m": 74.64533283582232,
+      "velocity_rmse_mps": 24.240051929669143
+    },
+    {
+      "mode": "unified",
+      "predictor": "linear",
+      "ber": 0.013953232496439708,
+      "mean_af_db": 0.0,
+      "range_rmse_m": 46.51667955619437,
+      "velocity_rmse_mps": 14.07849744264881
+    }
+  ]
+}

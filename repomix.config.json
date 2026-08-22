@@ -1,0 +1,28 @@
+{
+  "$schema": "https://repomix.com/schemas/latest/schema.json",
+  "output": {
+    "filePath": "repomix-compact.md",
+    "style": "markdown",
+    "removeEmptyLines": true,
+    "truncateBase64": true,
+    "headerText": "Compact source pack of OTFS-V2V-ISAC (Python PHY + sin/cos-azimuth GRU + linear CTR + hybrid residual CTR+GRU + LaTeX report, 22 Aug 2026). Phase 4 C1--C5 (train 36+38 / test 39): hybrid recovers AF vs lag-1; single-horizon / urban 38->39 / hybrid ablations; synthetic severity; SI/FEC/bias companions; figs 1--25. Excludes .venv, raw GPS dumps, MAT/H5/ZIP/PNG/PDF/NPZ. Trajectories: data/*.h5 (not packed). DeepSense GPS: scenarios 36--39 (not packed)."
+  },
+    "include": [
+    "main.py",
+    "README.md",
+    "requirements.txt",
+    ".gitignore",
+    "src/**/*.py",
+    "scripts/**/*.py",
+    "verification/**/*.py",
+    "docs/*.tex",
+    "results/full_campaign_summary.md",
+    "results/full_campaign_summary.json",
+    "results/phase4_campaign.json",
+    "models/gps_gru.json",
+    "models/gps_gru_36to38.json",
+    "models/gps_gru_h1.json",
+    "models/gps_gru_38to39.json",
+    "models/gps_gru_hybrid.json"
+  ]
+}

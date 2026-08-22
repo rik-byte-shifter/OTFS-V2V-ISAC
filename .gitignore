@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.cursor/
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc
+docs/*.synctex.gz
+otfs_v2v_isac_fixes/
+repomix-output.xml
+
+# DeepSense raw dumps (too large for GitHub; use aggregated data/*.h5)
+scenario 36/
+scenario 37/
+scenario 38/
+scenario 39/
+*.mat

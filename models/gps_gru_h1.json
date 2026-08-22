@@ -1,0 +1,53 @@
+{
+  "feature_mean": [
+    43.98613550709813,
+    0.08479634165880691,
+    -0.004169270698612377,
+    -0.026337268794150895,
+    0.00014364166186597955
+  ],
+  "feature_std": [
+    48.85570625792559,
+    4.9759315066952805,
+    0.771248658379049,
+    0.6359752136702471,
+    6.8222754295465835
+  ],
+  "hidden_size": 64,
+  "n_layers": 2,
+  "input_dim": 5,
+  "target_dim": 4,
+  "epochs": 25,
+  "n_train": 50313,
+  "horizon_conditioned": true,
+  "horizon_ref_s": 0.1,
+  "azimuth_encoding": "sincos",
+  "cross_scenario": {
+    "train36plus38_test39_h1": {
+      "range_rmse_m": 4.248207459276598,
+      "velocity_rmse_mps": 2.091567488026835,
+      "azimuth_rmse_deg": 23.337642813243725,
+      "n": 16893.0
+    },
+    "train36plus38_test39_multih": {
+      "range_rmse_m": 1.2204085444220651,
+      "velocity_rmse_mps": 2.1378626882448915,
+      "azimuth_rmse_deg": 4.234522616012627,
+      "n": 50673.0
+    }
+  },
+  "horizon_steps": [
+    1
+  ],
+  "final_history": [
+    {
+      "epoch": 25.0,
+      "loss": 259.3641575266262,
+      "val_loss": 12.205286979675293,
+      "val_mse_range": 4.013415336608887,
+      "val_mse_vel": 8.043838500976562,
+      "val_mse_az_sincos": 0.014811709523200989,
+      "val_unit_norm_penalty": 0.03103748708963394
+    }
+  ]
+}

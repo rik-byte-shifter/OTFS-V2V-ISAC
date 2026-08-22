@@ -1,0 +1,2189 @@
+%==============================================================================
+%  GPS-Enabled Predictive Spatial-Temporal Control -- Technical Report
+%
+%  Compile from this folder (two passes):
+%      pdflatex -interaction=nonstopmode OTFS_V2V_ISAC_Technical_Report.tex
+%      pdflatex -jobname=OTFS_V2V_ISAC_Technical_Report_rebuild ^
+%               -interaction=nonstopmode OTFS_V2V_ISAC_Technical_Report.tex
+%
+%  Figures: ../results/figures/  (PNG, 300 dpi, full campaign 22 Aug 2026)
+%==============================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1.0in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts,bm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{siunitx}
+\DeclareSIUnit{\dBi}{dBi}
+\DeclareSIUnit{\dBm}{dBm}
+\usepackage{listings}
+\usepackage{setspace}
+\usepackage{enumitem}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue,
+  pdftitle={GPS-Enabled Predictive Spatial-Temporal Control for mmWave V2V Dual-Functional Radar-Communication},
+  pdfauthor={OTFS-V2V-ISAC Project}
+}
+
+\graphicspath{{../results/figures/}}
+
+\definecolor{codebg}{RGB}{248,248,246}
+\definecolor{codekw}{RGB}{31,78,121}
+\definecolor{codestr}{RGB}{155,45,48}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{gray},
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{black!20},
+  xleftmargin=1.2em,
+  xrightmargin=0.6em,
+  language=Python,
+  showstringspaces=false,
+  columns=fullflexible,
+  keepspaces=true
+}
+
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Rhat}{\hat{R}}
+\newcommand{\vhat}{\hat{v}}
+\newcommand{\fD}{f_{\mathrm{D}}}
+\newcommand{\fDhat}{\hat{f}_{\mathrm{D}}}
+
+\title{\textbf{GPS-Enabled Predictive Spatial-Temporal Control\\
+for mmWave Vehicle-to-Vehicle Dual-Functional Radar-Communication}\\[0.6em]
+\large Technical Report of the OTFS--V2V--ISAC Simulator}
+\author{OTFS--V2V--ISAC Project}
+\date{22 August 2026}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+mmWave V2V links need a narrow beam.  A conventional DFRC radio
+estimates kinematics from the last frame and retunes the next one---a
+reactive loop of order one GPS sample (\SI{100}{\milli\second} at
+\SI{10}{\hertz}).  This report documents a physically consistent
+OTFS-ISAC PHY and a GPS-enhanced \emph{proactive} controller that
+forecasts $(R,v,\theta)$ over an explicit horizon and actuates three
+transmitter levers \emph{without rewriting the fade}: ULA steering,
+$P_{\mathrm{tx}}$ from UMi path loss at $\hat R$, and split-ramp
+Doppler pre-compensation.  Channel delays, true Doppler and path loss
+always use the current GPS truth.  Honest reactive power uses lag-1
+range, not a genie $R[i]$.
+
+A full campaign on 22~August~2026
+(\texttt{scripts/run\_full\_campaign.py}, seed~2026, 300 Monte Carlo
+trials) produced Figures~1--25.  Phase~1: uncoded OTFS 16-QAM BER
+$0.0551$ at \SI{30}{\decibel} versus OFDM $0.253$; range RMSE
+\SI{2.68}{\metre}.  Phase~2--3: DeepSense 36/38 replay; CV Kalman
+velocity RMSE $\approx\SI{0.75}{\metre\per\second}$ (IMM $0.43$/$0.52$).
+Phase~4 uses a \emph{horizon-conditioned} GRU with unit-circle
+azimuth encoding $(\sin\theta,\cos\theta)$ (train 36+38, test unseen
+39), a linear constant-turn-rate baseline, and a \emph{hybrid}
+residual CTR+GRU (\texttt{models/gps\_gru\_hybrid.pth}), $N{=}32$ ULA.
+On Scenario~39 (3 seeds), lag-1 beam (C2) stays near AF $0$\,dB
+(BER $3.61{\times}10^{-2}$); the from-scratch GRU pointer (C4) still
+trails (BER $0.113$, AF $-3.44$\,dB); linear CTR matches lag-1
+(BER $3.94{\times}10^{-2}$, AF $-0.04$\,dB); the hybrid recovers array
+gain (C4 BER $3.61{\times}10^{-2}$, AF $-0.02$\,dB, online az RMSE
+\SI{0.13}{\degree}) and C5 unified hybrid BER $3.05{\times}10^{-2}$
+undercuts C2.  A synthetic turning-severity sweep remains a controlled
+characterization.  Companion SI, Hamming FEC, and radar-bias figures
+are included.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%==============================================================================
+\section{What This Research Project Is About}
+\label{sec:about}
+
+\subsection{The scientific question}
+
+Modern intelligent-transportation systems want two radios that currently
+compete for spectrum, hardware and energy:
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item a \textbf{communication} link that exchanges packets between two
+        vehicles at high relative speed;
+  \item a \textbf{radar} that estimates the same neighbour's range $R$
+        and radial velocity $v$.
+\end{enumerate}
+
+Integrated sensing and communication (ISAC / DFRC) asks whether one
+digitally generated waveform, one power amplifier and a pair of
+Delay--Doppler (DD) receivers can jointly decode bits \emph{and} track
+the neighbouring vehicle.
+
+The additional question this project answers is: \emph{must that
+waveform wait for a delayed channel estimate, or can vehicles use GPS
+history they already have to point the beam, set $P_{\mathrm{tx}}$, and
+pre-compensate Doppler before the frame is sent?}  Doppler is the
+complementary lever.  At mmWave the costly error is a mis-pointed
+array.
+
+\subsection{The reactive trap}
+
+In a conventional mmWave V2V DFRC loop the transmitter sends a waveform,
+the receiver estimates Doppler / angle, feeds the estimate back, and the
+transmitter retunes.  At \SI{28}{\giga\hertz} and
+$v\approx\SI{120}{\kilo\metre\per\hour}$ the one-way Doppler is already
+$\nu_{\mathrm{c}}=vf_c/c\approx\SI{3.1}{\kilo\hertz}$.  An OTFS frame
+here lasts \SI{1.192}{\milli\second}; a feedback packet plus processing
+is typically tens of milliseconds.  The channel the transmitter finally
+compensates is not the channel that will exist at the next slot.
+The system is always chasing a moving target.
+
+\subsection{The proactive claim}
+
+Vehicles already have GPS.  This simulator uses DeepSense~6G
+unit-1 / unit-2 traces to form a relative-state history
+$(R[n],v_{\mathrm{rel}}[n])$, runs a constant-velocity Kalman
+\emph{predictor} (not only a smoother) over a horizon of
+\SI{100}{\milli\second}, and multiplies the time-domain OTFS waveform by
+\begin{equation}
+  s_{\mathrm{pre}}[q]
+  =
+  s[q]\,\exp\!\bigl(-j 2\pi \fDhat\, t_q\bigr),
+  \qquad
+  \fDhat = f_c\,\hat{v}_{\mathrm{rel}}/c.
+  \label{eq:precomp}
+\end{equation}
+The physical channel then imposes the true one-way Doppler $\fD$.
+With a \emph{shared} one-way ramp the communication residual is
+$\fD-\fDhat$ while the radar residual is $2\fD-\fDhat$
+(Eq.~\eqref{eq:resr}).  The live default is instead a \emph{split}
+architecture: the comm branch is ramped by $-\fDhat$ and the radar
+branch by $-2\fDhat$, and the estimator adds the known ramp back
+before converting bins to velocity.  That distinction is essential
+and is not hidden below.
+
+\subsection{Why OTFS, why mmWave, why V2V}
+
+\begin{description}[style=nextline,leftmargin=1.4em]
+  \item[OTFS]
+    High-mobility OFDM suffers Doppler-induced inter-carrier interference
+    (ICI).  OTFS places information in the Delay--Doppler domain, where a
+    doubly-selective channel collapses to a sparse two-dimensional
+    spreading function $h[\ell,k]$.  A single impulse pilot then
+    \emph{images} that spreading function, which is exactly the radar
+    range--Doppler map.
+  \item[mmWave (\SI{28}{\giga\hertz})]
+    Wavelength $\lambda \approx \SI{10.7}{\milli\metre}$ gives useful radar
+    Doppler even at modest V2V speeds, and 3GPP NR frequency range~2 is
+    the realistic automotive band.
+  \item[V2V geometry is two links, not one]
+    The partner vehicle at range $R$ and relative speed $v$ defines
+    \emph{two} distinct propagation events that share the same
+    transmitted OTFS frame.  The ego radar sees a round-trip echo
+    $\tau_{\mathrm{r}}=2R/c$, $\nu_{\mathrm{r}}=2vf_c/c$.  The partner
+    decoder sees a one-way path $\tau_{\mathrm{c}}=R/c$,
+    $\nu_{\mathrm{c}}=vf_c/c$.  Superimposing those taps in a single
+    received waveform is physically wrong.  The simulator therefore
+    realises \textbf{two receivers}.
+\end{description}
+
+\subsection{What ``success'' means here}
+
+A successful run of \texttt{python main.py} must:
+
+\begin{itemize}[leftmargin=1.4em]
+  \item prove the OTFS modulator/demodulator is unitary
+        (round-trip mean-square error $\sim 10^{-31}$);
+  \item emit IEEE-formatted figures of the radar DD grid, BER versus SNR
+        (OTFS linear / OTFS iterative / OFDM), radar RMSE versus SNR
+        with a CRLB overlay, blockage off vs.\ on, and adaptive vs.\
+        fixed ridge (Phase~1);
+  \item if DeepSense MAT files are present, replay real Arizona GPS
+        kinematics through the same PHY, overlay a Kalman track, and
+        emit SNR time series under a frozen $P_{\mathrm{tx}}$
+        (Phase~2, Scenarios~36 and~38);
+  \item         aggregate raw GPS text logs (or load the cached HDF5
+        trajectories), run GPS-predictive split-ramp pre-compensation
+        with radar Doppler add-back, emit Figures~10--14 (CV) and
+        Figures~15--16 (IMM) (Phase~3);
+  \item if GPS logs and (optionally) a trained GRU checkpoint are
+        present, run the five-way proactive-control ablation with a
+        32-element ULA and emit Figures~17--20 (Phase~4), with
+        companion Figures~21--25 from the full campaign scripts;
+  \item save numerical arrays to \texttt{results/monte\_carlo\_results.npz}.
+\end{itemize}
+
+The code does \emph{not} implement a MAC, 5G LDPC, or a hardware radio.
+Hamming $(7,4)$ FEC and finite SI leakage exist as flags and were
+\textbf{off} in this campaign.  The PHY Monte Carlo engine is
+NumPy/SciPy.  Phase~4 adds a small PyTorch GRU
+(\texttt{src/ml\_predictor.py}); scikit-learn ridge/bias pickles were
+absent and unused.
+
+\subsection{Intellectual targets}
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item \textbf{Dual-function waveform, two receivers.}
+        One 16-QAM OTFS frame with a boosted centre-grid impulse pilot.
+        Radar and communication are estimated from separate received
+        grids that share $P_{\mathrm{tx}}$.
+  \item \textbf{Physical link budget.}
+        No unit-energy channel normalisation.  Communication uses
+        3GPP UMi LOS path loss plus $\sigma_{\mathrm{SF}}=\SI{4}{\decibel}$
+        shadow fading; radar uses the monostatic radar equation with
+        RCS $\sigma{=}\SI{50}{\metre\squared}$; noise is
+        $N_0 f_s = k_B T F f_s$.
+  \item \textbf{GPS-predictive pre-compensation with two-way-aware
+        radar conversion.}
+        A causal Kalman / IMM predictor on $(R,v_{\mathrm{rel}})$
+        produces $\fDhat$ from history only.  The default Phase~3 path
+        applies branch-matched ramps and adds the known Doppler offset
+        back in \texttt{estimate\_radar\_parameters}.
+  \item \textbf{Proactive spatial-temporal control (Phase~4).}
+        Horizon-conditioned predictors (from-scratch GRU, linear CTR,
+        and hybrid residual CTR+GRU) map a causal 30-sample GPS window
+        onto $(\hat R,\hat v,\hat\theta)$.  Forecasts actuate beam,
+        power and Doppler.  The channel is always realised from truth.
+        Ablation C1--C5 is the paper table.
+  \item \textbf{OFDM baseline.}
+        Same $M$, $N$, CP, 16-QAM, TDL-D, $P_{\mathrm{tx}}$ and thermal
+        noise; comb pilots with matched overhead; one-tap MMSE and
+        \emph{no} ICI cancellation.
+  \item \textbf{Sensing rigor.}
+        Sub-bin peak interpolation, MAE/IQR besides RMSE, Wilson BER
+        intervals, and a single-tone CRLB converted through
+        $R=c\tau/2$, $v=c\nu/(2f_c)$.
+  \item \textbf{Empirical grounding.}
+        DeepSense Scenario~36 and Scenario~38 GPS traces become
+        time-varying $(R,v)$.  Phase~2 uses MAT files; Phase~3
+        additionally aggregates the raw per-sample \texttt{gps\_*.txt}
+        logs into compact HDF5 trajectories.
+\end{enumerate}
+
+%==============================================================================
+\section{System Model and Mathematical Formulation}
+\label{sec:math}
+
+\subsection{OTFS grid and radio numerology}
+
+Let $M$ be the number of delay bins (equivalently, subcarriers) and $N$
+the number of Doppler bins (equivalently, time slots).
+An OTFS symbol lives on a Delay--Doppler matrix
+$X[\ell,k]\in\mathbb{C}^{M\times N}$.
+The default configuration in \texttt{src/config.py} is listed in
+Table~\ref{tab:numerology}.
+
+\begin{table}[H]
+\centering
+\caption{Default PHY numerology (\texttt{SimConfig} / \texttt{CONFIG}).}
+\label{tab:numerology}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Parameter & Default value \\
+\midrule
+Carrier $f_c$ & \SI{28}{\giga\hertz} \\
+Subcarrier spacing $\Delta f$ & \SI{60}{\kilo\hertz} \\
+Delay bins $M$ & 256 \\
+Doppler bins $N$ & 64 \\
+Occupied bandwidth $B = M\Delta f$ & \SI{15.36}{\mega\hertz} \\
+Sampling rate $f_s = B$ & \SI{15.36}{\mega\hertz} \\
+Useful symbol duration $T=1/\Delta f$ & \SI{16.67}{\micro\second} \\
+Cyclic prefix $N_{\mathrm{cp}}$ (at $R{=}\SI{45}{\metre}$) & 30 samples (\SI{1.95}{\micro\second}) \\
+OTFS frame duration $T_f = N(M+N_{\mathrm{cp}})/f_s$ & \SI{1.192}{\milli\second} \\
+Constellation & Gray 16-QAM, unit average energy \\
+Pilot location $(\ell_p,k_p)$ & $(M/2,N/2)=(128,32)$ \\
+Pilot boost & \SI{25}{\decibel} relative to unit-power data \\
+Delay / Doppler guard half-width & $\pm 40$ / $\pm 24$ bins \\
+Comm CSI delay / Doppler span & $0{\ldots}28$ / $\pm 11$ bins \\
+Radar search delay / Doppler span & $0{\ldots}11$ / $\pm 16$ bins \\
+GPS update rate & \SI{10}{\hertz} \\
+Prediction horizon & \SI{100}{\milli\second} (one GPS sample at \SI{10}{\hertz}) \\
+Monte Carlo default & 300 frames $\times$ SNR $\{-10,-5,\ldots,30\}$~dB \\
+  & (override: \texttt{OTFS\_MC\_TRIALS}) \\
+Equalizer & damped iterative IC, 5 rounds, $\lambda=0.10$ \\
+Adaptive ridge (Phase~1e) & polynomial (learned GBR pickle absent) \\
+Phase~2/3 array & 8-element ULA, $d=\lambda/2$, GPS azimuth steer \\
+Phase~2 measured pwr & \texttt{unit1\_pwr1\_max-pwr} relative to median \\
+Phase~2 Kalman $R$ & Phase-1 MAE @ 20\,dB ($2.72$\,m, $1.20$\,m/s) \\
+Phase~3 pre-comp & \texttt{precomp\_mode="split"} + IMM ablation \\
+Hamming FEC / SI residual & off / ideal (infinite cancellation) \\
+Shadow fading & $\sigma_{\mathrm{SF}}=\SI{4}{\decibel}$ (TR~38.901 UMi LOS) \\
+Blockage (main sweep) & off; $p{=}0.15$, extra \SI{20}{\decibel} when on \\
+RNG seed & 2026 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Delay and Doppler resolutions of the discrete grid follow from the
+sampling theorem and the CP-aware slot stride:
+\begin{align}
+  \Delta\tau &= \frac{1}{f_s} = \SI{65.10}{\nano\second},
+  \label{eq:dtau} \\
+  \Delta\nu &= \frac{f_s}{N(M+N_{\mathrm{cp}})} \approx \SI{839}{\hertz}.
+  \label{eq:dnu}
+\end{align}
+Radar conversions used in the estimator remain two-way,
+\begin{align}
+  R &= \frac{c\tau}{2},
+  \qquad
+  v = \frac{c\nu}{2 f_c},
+  \label{eq:rv}
+\end{align}
+which at the default numerology give
+\begin{align}
+  \Delta R &= \frac{c}{2B} \approx \SI{9.76}{\metre}/\text{bin},
+  \qquad
+  \Delta v \approx \SI{4.49}{\metre\per\second}/\text{bin}.
+\end{align}
+Sub-bin parabolic / quadratic interpolation is therefore mandatory.
+
+The design-point partner at $R=\SI{45}{\metre}$,
+$v=\SI{120}{\kilo\metre\per\hour}$ produces
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Link & Delay & Doppler \\
+\midrule
+Communication (one-way) & \SI{150.10}{\nano\second} ($2.306$ bins) &
+  \SI{3113}{\hertz} ($3.710$ bins) \\
+Radar (two-way) & \SI{300.21}{\nano\second} ($4.611$ bins) &
+  \SI{6227}{\hertz} ($7.420$ bins) \\
+\bottomrule
+\end{tabular}
+\end{center}
+One-way $f_d T = \nu_{\mathrm{c}} T \approx 0.052$; two-way
+$f_d T \approx 0.104$.  The OFDM baseline is impaired by the
+\emph{one-way} Doppler, which is the physically correct comparison.
+
+\subsection{The OTFS transform chain}
+
+The rectangular-pulse, reduced-CP OTFS realisation used by
+\texttt{src/otfs\_modem.py} is the classical Hadani / Raviteja chain
+\begin{equation}
+  X[\ell,k]
+  \;\xrightarrow{\;\mathrm{ISFFT}\;}
+  X_{\mathrm{tf}}[m,n]
+  \;\xrightarrow{\;\mathrm{Heisenberg}\;}
+  s[q]
+  \;\xrightarrow{\;\text{optional GPS pre-comp}\;}
+  s_{\mathrm{pre}}[q]
+  \;\xrightarrow{\;\mathrm{two receivers}\;}
+  r_{\mathrm{c}}[q],\; r_{\mathrm{r}}[q]
+  \;\xrightarrow{\;\mathrm{Wigner}\;}
+  Y_{\mathrm{tf}}
+  \;\xrightarrow{\;\mathrm{SFFT}\;}
+  Y[\ell,k].
+  \label{eq:chain}
+\end{equation}
+Array convention: every DD or TF matrix is shaped
+\texttt{(M, N)} $=$ \texttt{(delay or subcarrier, Doppler or time slot)}.
+All FFTs are unitary (\texttt{norm='ortho'}).
+
+\paragraph{ISFFT (DD $\to$ TF).}
+\begin{equation}
+  X_{\mathrm{tf}}[m,n]
+  =
+  \frac{1}{\sqrt{MN}}
+  \sum_{k,\ell}
+  X[\ell,k]
+  \exp\!\Bigl(j 2\pi \bigl(nk/N - m\ell/M\bigr)\Bigr),
+\end{equation}
+implemented as an FFT along delay (axis~0) and an IFFT along Doppler
+(axis~1).  SFFT is the inverse.  Heisenberg is one OFDM IFFT per time
+slot plus a cyclic prefix of $N_{\mathrm{cp}}$ samples; Wigner strips
+the CP and FFTs each useful OFDM symbol.
+
+An identity test (\texttt{otfs\_roundtrip\_mse}) modulates a random
+frame, skips the channel, and demodulates.  Round-trip MSE is on the
+order of $2\times 10^{-31}$.
+
+\subsection{Embedded ISAC resource map}
+
+The modulator paints three disjoint regions on $X[\ell,k]$:
+
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Pilot} --- a single complex impulse of amplitude
+        $P = 10^{\mathrm{boost}/20}$ at $(\ell_p,k_p)$.
+        Default boost \SI{25}{\decibel} so $P\approx 17.8$.
+  \item \textbf{Guard} --- every bin whose circular distance to the
+        pilot is at most 40 delay bins and 24 Doppler bins, set to zero.
+  \item \textbf{Data} --- remaining bins, independent Gray 16-QAM
+        symbols of unit average energy.
+\end{itemize}
+
+With the default guards the occupancy of the $256\times 64 = 16384$
+bins is
+\begin{center}
+\textbf{12\,415 data} \;/\; \textbf{3\,968 guard} \;/\; \textbf{1 pilot}
+\end{center}
+($49\,660$ uncoded bits per OTFS frame).
+
+\subsection{Two-receiver V2V channel}
+\label{sec:twolink}
+
+The discrete-time model at \emph{one} receiver is
+\begin{equation}
+  r[q]
+  =
+  \sum_{i=0}^{P-1}
+  \alpha_i\,
+  s(t_q - \tau_i)\,
+  e^{j 2\pi \nu_i t_q}
+  +
+  w[q],
+  \label{eq:ltv}
+\end{equation}
+with independent thermal $w[q]$ at the two radios.
+
+\paragraph{Radar receiver (ego, full-duplex, SI cancelled --- an idealisation).}
+A single LOS self-echo:
+$\tau=\texttt{target\_delay\_s}=2R/c$,
+$\nu=\texttt{target\_doppler\_hz}=2vf_c/c$,
+voltage gain $\sqrt{G_{\mathrm{radar}}}$ from the radar equation
+\eqref{eq:radar}.  There is no TDL-D clutter on this receiver.
+
+\paragraph{Communication receiver (partner vehicle).}
+Fourteen TDL-D taps from 3GPP TR~38.901 Table~7.7.2-4, delays
+referenced to the \emph{one-way} delay $R/c$:
+\begin{equation}
+  \tau_i^{\mathrm{c}}
+  =
+  R/c + \delta_i\cdot\mathrm{DS},
+  \qquad
+  \mathrm{DS}=\SI{100}{\nano\second}.
+\end{equation}
+Tap~0 is the deterministic LOS at $\nu_{\mathrm{c}}=vf_c/c$; tap~1 is
+the co-located Rayleigh companion; taps~2--13 are Jakes clutter with
+$\nu_{\max}=\nu_{\mathrm{c}}$.
+
+\paragraph{Shared large-scale fade.}
+Each frame draws one Gaussian shadow sample
+$\xi\sim\mathcal{N}(0,\sigma_{\mathrm{SF}}^2)$ with
+$\sigma_{\mathrm{SF}}=\SI{4}{\decibel}$
+and, if blockage is enabled, a Bernoulli event of probability $0.15$
+that adds \SI{20}{\decibel} extra loss to \emph{both} links.
+$P_{\mathrm{tx}}$ is not recomputed from the faded gain.
+
+\subsection{Physical link budget}
+\label{sec:linkbudget}
+
+\paragraph{Communication (one-way UMi LOS).}
+3GPP TR~38.901 UMi LOS path loss (distance in metres, $f_c$ in GHz)
+\begin{equation}
+  \mathrm{PL}_{\mathrm{dB}}
+  =
+  32.4 + 21\log_{10} d + 20\log_{10}(f_{c,\mathrm{GHz}}).
+\end{equation}
+At $d{=}\SI{45}{\metre}$, $f_c{=}\SI{28}{\giga\hertz}$ this is
+\SI{96.1}{\decibel}.
+One-way power gain includes the two \SI{15}{\dBi} antennas:
+\begin{equation}
+  G_{\mathrm{comm}}
+  =
+  G_t G_r \, 10^{-(\mathrm{PL}_{\mathrm{dB}}+\xi+\ell_{\mathrm{blk}})/10}.
+\end{equation}
+
+\paragraph{Radar (two-way monostatic).}
+\begin{equation}
+  G_{\mathrm{radar}}
+  =
+  \frac{G_t G_r \lambda^2 \sigma}{(4\pi)^3 R^4}\,
+  10^{-(\xi+\ell_{\mathrm{blk}})/10},
+  \qquad
+  \sigma = \SI{50}{\metre\squared}.
+  \label{eq:radar}
+\end{equation}
+
+\paragraph{Thermal noise.}
+Noise figure $F{=}\SI{7}{\decibel}$, $T{=}\SI{290}{\kelvin}$,
+\begin{equation}
+  \sigma_w^2
+  =
+  k_B T F f_s
+  \approx
+  \SI{3.08e-13}{\watt}
+\end{equation}
+per complex baseband sample, independent of received-signal power.
+
+\paragraph{How ``SNR'' is defined.}
+The Monte Carlo axis labelled ``Received SNR (dB)'' is the
+\textbf{mean communication SNR} used to choose
+\begin{equation}
+  P_{\mathrm{tx}}(SNR)
+  =
+  \frac{\mathrm{SNR}_{\mathrm{lin}}\cdot \sigma_w^2}{G_{\mathrm{comm,mean}}}.
+\end{equation}
+At \SI{20}{\decibel} mean communication SNR one obtains
+$P_{\mathrm{tx}}\approx\SI{0.124}{\milli\watt}$ and an implied
+\textbf{mean radar SNR of \SI{-5.46}{\decibel}}.
+
+\subsection{GPS kinematics and the prediction model}
+\label{sec:gpspred}
+
+\paragraph{Relative state from GPS.}
+Let $(\phi_1,\lambda_1)$ and $(\phi_2,\lambda_2)$ be the WGS-84
+coordinates of unit~1 and unit~2.  Range is the haversine distance
+on a sphere of radius \SI{6371000}{\metre}.  Relative radial velocity
+is the finite difference
+\begin{equation}
+  v_{\mathrm{rel}}[n]
+  =
+  \frac{R[n]-R[n-1]}{\Delta t[n]},
+\end{equation}
+after unwrapping midnight in the \texttt{HH-MM-SS.ffffff} clock.
+Azimuth is $\mathrm{atan2}(\Delta y,\Delta x)$ in a local
+east--north frame.  The aggregated table stored in
+\texttt{data/scenario\{36,38\}\_trajectory.h5} has columns
+\begin{center}
+\texttt{timestamp\_s}, \texttt{lat\_u1}, \texttt{lon\_u1},
+\texttt{lat\_u2}, \texttt{lon\_u2}, \texttt{distance\_m},
+\texttt{v\_rel\_mps}, \texttt{azimuth\_rad}.
+\end{center}
+
+Raw \texttt{gps\_*.txt} files are recorded independently on the two
+units.  An exact inner join on \texttt{(sample\_idx, timestamp\_s)}
+is empty.  \texttt{GPSAggregator} therefore pairs by
+\texttt{pandas.merge\_asof} (nearest timestamp, default tolerance
+\SI{50}{\milli\second}) and falls back to sample-order alignment if
+the asof join is empty.  Scenario~36 yields \textbf{21\,661} paired
+rows after this procedure.
+
+\paragraph{Kalman predictor.}
+State is $\mathbf{x}=[R,\,v_{\mathrm{rel}}]^{\mathsf{T}}$.
+Between GPS samples the filter predicts with
+\begin{equation}
+  F
+  =
+  \begin{bmatrix} 1 & \Delta t \\ 0 & 1 \end{bmatrix},
+  \qquad
+  Q
+  =
+  \sigma_a^2
+  \begin{bmatrix}
+    \Delta t^4/4 & \Delta t^3/2 \\
+    \Delta t^3/2 & \Delta t^2
+  \end{bmatrix},
+\end{equation}
+$\sigma_a=\SI{2.5}{\metre\per\second\squared}$, then updates with the
+observed $(R,v_{\mathrm{rel}})$.  For the \emph{next} OTFS frame the
+code calls \texttt{predict\_state}$(\Delta t_{\mathrm{h}})$
+\emph{without} an update, with horizon
+$\Delta t_{\mathrm{h}}=\max(\Delta t_{\mathrm{GPS}},\,\SI{100}{\milli\second})$.
+One-way and two-way Doppler forecasts are
+\begin{equation}
+  \fDhat = \frac{f_c\,\hat{v}_{\mathrm{rel}}}{c},
+  \qquad
+  \hat{\nu}_{\mathrm{r}} = 2\fDhat.
+\end{equation}
+
+\paragraph{Pre-compensation and residuals.}
+\texttt{HighMobilityChannel.apply\_with\_precomp} applies
+\eqref{eq:precomp} using the \emph{one-way} $\fDhat$, then the ordinary
+two-receiver fade (the original shared-ramp architecture).  After the
+channel,
+\begin{align}
+  \nu_{\mathrm{c}}^{\mathrm{res}}
+  &=
+  \fD - \fDhat,
+  \label{eq:resc} \\
+  \nu_{\mathrm{r}}^{\mathrm{res}}
+  &=
+  2\fD - \fDhat
+  =
+  \fD + (\fD - \fDhat).
+  \label{eq:resr}
+\end{align}
+If the predictor is perfect, communication Doppler is cancelled and a
+shared one-way ramp only \emph{halves} the radar Doppler, it does not
+null it.  Converting $\nu_{\mathrm{r}}^{\mathrm{res}}$ through
+\eqref{eq:rv} without adding $\fDhat$ back therefore biases velocity
+low by $c\fDhat/(2f_c)\approx\SI{16.7}{\metre\per\second}$ at the
+design point --- the mechanism behind the old Scenario~38
+$4.10\to 6.11$\,\si{\metre} degradation.
+
+The live PHY now does two things.
+
+\paragraph{Shared ramp, corrected estimator.}
+Keep the single transmitter-side ramp and pass
+\texttt{doppler\_offset\_hz}${}=\fDhat$ into
+\texttt{estimate\_radar\_parameters}:
+\begin{equation}
+  \nu_{\mathrm{meas}}+\fDhat
+  =
+  (2\fD-\fDhat)+\fDhat
+  =
+  2\fD.
+\end{equation}
+
+\paragraph{Split ramps (Phase~3 default).}
+\texttt{apply\_with\_split\_precomp} ramps the communication waveform
+by $-\fDhat$ and the radar waveform by $-2\fDhat$.  Residuals become
+\begin{align}
+  \nu_{\mathrm{c}}^{\mathrm{res}} &= \fD-\fDhat, \\
+  \nu_{\mathrm{r}}^{\mathrm{res}} &= 2\fD-2\fDhat.
+\end{align}
+Because the radar peak then sits at the residual $2(\fD-\fDhat)$ rather
+than at $2\fD$, the estimator \emph{must} add $2\fDhat$ back.  Skipping
+that add-back (an intermediate draft of the fix) silently reads
+$\approx\SI{0}{\metre\per\second}$ whenever the GPS forecast is
+accurate.  \texttt{run\_predictive\_trial(..., precomp\_mode="split")}
+sets the offset automatically.
+
+A 60-trial unit test (\texttt{verification/verify\_fix2.py}) with a
+perfect GPS forecast at \SI{20}{\decibel} confirms the algebra: the
+uncorrected shared path had velocity bias $\approx\SI{-15.5}{\metre\per\second}$;
+shared-corrected bias is $\SI{+1.72}{\metre\per\second}$ and
+split-corrected bias is $\SI{-0.89}{\metre\per\second}$.
+
+\subsection{Radar estimator}
+
+On the DD grid a time-invariant (over one frame) doubly selective
+channel is a 2-D circular convolution $Y = h \circledast X + W$.
+An impulse pilot of amplitude $P$ at $(\ell_p,k_p)$ reproduces a scaled
+copy of $h$ around $(\ell_p+\ell_\tau,\, k_p+k_\nu)$.
+\texttt{estimate\_radar\_parameters} matched-filters the
+\emph{radar} $Y_{\mathrm{r}}$, searches the two-way support
+$\ell\in\{0,\ldots,L_{\mathrm{r}}\}$, $k\in\{-K_{\mathrm{r}},\ldots,K_{\mathrm{r}}\}$,
+fits a $3\times 3$ quadratic surface, adds any known
+\texttt{doppler\_offset\_hz} to the residual peak, and converts via
+\eqref{eq:rv}.
+
+The design-point two-way echo sits at $4.61$ delay bins and $7.42$
+Doppler bins --- the orange marker on Figure~\ref{fig:dd}.
+
+\subsection{Communication receiver}
+
+\texttt{estimate\_dd\_channel} reads the \emph{communication} grid
+$Y_{\mathrm{c}}$ in a neighbourhood of the transmit pilot and copies
+that patch onto the origin of $\hat{h}$.
+Taps weaker than 2\,\% of the peak are zeroed.
+\texttt{cancel\_pilot\_echo} reconstructs
+$h_{\mathrm{est}}\circledast x_{\mathrm{pilot}}$ and subtracts it from
+$Y_{\mathrm{c}}$ before equalization.
+
+The 2-D MMSE / Wiener deconvolution in the DFT domain is
+\begin{equation}
+  \hat{X}
+  =
+  \mathrm{IFFT2}
+  \left\{
+    \frac{H^* Y_{\mathrm{data}}}
+         {|H|^2 + \sigma_w^2/\sigma_x^2 + \lambda \,\overline{|H|^2}}
+  \right\},
+  \label{eq:mmse}
+\end{equation}
+with ridge $\lambda{=}0.10$ scaled by $\overline{|H|^2}$.
+
+\paragraph{Damped iterative IC.}
+\texttt{iterative\_dd\_equalize} starts from \eqref{eq:mmse}, hard-slices
+data bins to 16-QAM, reconstructs $Y_{\mathrm{recon}}=\hat{h}\circledast
+\hat{X}$, cancels a fraction $\mu{=}0.15$ of that reconstruction,
+re-equalizes, and keeps the iterate with the lowest reconstruction
+residual.  The ridge is multiplied by $0.7$ each round, floored at
+$0.05$.
+
+\paragraph{Adaptive ridge.}
+When \texttt{adaptive\_ridge} is true, the RMS Doppler spread of
+$|\hat{h}|^2$ is mapped to a Wiener $\lambda$, clipped to
+$[0.01,0.50]$.  The default \texttt{adaptive\_ridge\_mode} is
+\texttt{"polynomial"} (degree-2 in Doppler spread only) --- that is
+what Phase~1e and Figure~\ref{fig:adp} measure.  A learned
+gradient-boosted regressor over $(\sigma_\nu,\mathrm{SNR},v)$ is
+available as \texttt{adaptive\_ridge\_mode="learned"} after
+\texttt{python -m scripts.train\_adaptive\_ridge}; this campaign did
+not flip that flag, so Figure~\ref{fig:adp} remains the polynomial
+ablation.
+
+\subsection{OFDM baseline}
+
+\texttt{src/ofdm\_baseline.py} maps the same Gray 16-QAM alphabet
+directly onto the time--frequency grid (no ISFFT/SFFT), reuses
+\texttt{heisenberg}/\texttt{wigner}, and occupies every 4th subcarrier
+as a unit-amplitude comb pilot.  The receiver is a per-subcarrier
+one-tap MMSE equalizer with \textbf{no ICI cancellation}.
+
+\subsection{Cram\'er--Rao bound}
+
+For a known single-tone / impulse in AWGN (Kay, Vol.~I, Ch.~3),
+\begin{align}
+  \mathrm{CRLB}(\tau)
+  &=
+  \frac{6}{(2\pi)^2\,\mathrm{SNR}\,B^2 N}
+  \quad [\mathrm{s}^2],
+  \label{eq:crlb-tau} \\
+  \mathrm{CRLB}(\nu)
+  &=
+  \frac{6}{(2\pi)^2\,\mathrm{SNR}\,T_f^2 N}
+  \quad [\mathrm{Hz}^2].
+  \label{eq:crlb-nu}
+\end{align}
+Range and velocity bounds follow from \eqref{eq:rv}.
+\texttt{snr\_linear} is the \emph{radar} SNR.
+
+\subsection{Kalman tracker (Phase~2, smoothing)}
+
+After Phase~2 produces a sequence of raw radar peaks,
+a constant-velocity Kalman filter (\texttt{src/tracker.py}) fuses
+them with state $[R,v]$.  This filter \emph{smooths measurements}.
+The Phase~3 predictor in \texttt{src/gps\_predictor.py} uses the same
+motion model but \emph{forecasts} the next GPS sample before the
+waveform is sent.  An optional two-model IMM (constant-velocity plus
+constant-acceleration) with uncertainty-gated blending lives in
+\texttt{src/regime\_predictor.py} and is exercised by
+\texttt{run\_predictive\_replay\_regime\_aware}; \texttt{main.py}
+Phase~3 now runs both the CV Kalman (Figures~10--14) and the IMM
+path (Figures~15--16).
+
+%==============================================================================
+\section{Software Architecture: What the Code Says}
+\label{sec:code}
+
+The repository is a small Python package.
+There is no neural network in the Phase~1--3 \texttt{main.py} campaign.
+Optional GBR ridge and radar-bias pickles were \textbf{not} present, so
+Phases~2--3 used the polynomial ridge and uncorrected radar peaks.
+The IMM in Phase~3 is classical (CV+CA filters + GMM gating), not a
+neural net.  Dependencies are \texttt{numpy}, \texttt{scipy},
+\texttt{matplotlib}, \texttt{pandas}, \texttt{h5py}, \texttt{pyproj},
+\texttt{tables}, and \texttt{scikit-learn} (lazy-imported).
+
+\subsection{Directory map}
+
+\begin{lstlisting}[language={},morekeywords={}]
+OTFS-V2V-ISAC/
+  main.py                     entry point, IEEE figures, Phases 1--3
+  requirements.txt
+  README.md
+  src/
+    __init__.py
+    config.py                 frozen SimConfig, including GPS horizon
+    otfs_modem.py             16-QAM, ISFFT/SFFT, Heisenberg/Wigner
+    ofdm_baseline.py          CP-OFDM comb-pilot baseline
+    channel.py                two-receiver fade + shared/split precomp
+    isac_estimator.py         radar MF (+ doppler_offset_hz), CSI, MMSE, IC, CRLB
+    adaptive.py               polynomial + optional LearnedRidgeSelector
+    bias_calibration.py       optional radar bias ridge (pickle absent)
+    tracker.py                Kalman smoother (Phase 2)
+    gps_predictor.py          CV Kalman predictor + phase ramp (Phase 3)
+    array_factor.py           ULA |AF|^2 from GPS azimuth
+    fec.py                    optional Hamming (7,4)
+    regime_predictor.py       IMM + uncertainty gating
+    gps_aggregator.py         raw gps_*.txt -> HDF5 trajectory
+    predictive_simulation.py  baseline vs proposed replay / BER sweep
+    simulation.py             Monte Carlo, OFDM sweep, DeepSense loop
+    dataset_loader.py         DeepSense MAT -> range/speed/pwr/azimuth
+  scripts/
+    train_adaptive_ridge.py   offline GBR fit -> models/adaptive_ridge_gbr.pkl
+    train_radar_bias.py       offline bias ridge -> models/radar_bias_ridge.pkl
+  verification/
+    verify_fix2.py            Eq. (19) bias check (shared / split)
+    verify_imm.py             CV vs IMM on a synthetic brake event
+    verify_replay.py          end-to-end PHY smoke test
+    verify_review_fixes.py    Hamming, ULA, SI, MAT-loader smoke test
+  models/                     trained pickles (empty until training is run)
+  data/
+    scenario36_trajectory.h5  aggregated GPS (built on first Phase-3 run)
+    scenario38_trajectory.h5
+  results/
+    monte_carlo_results.npz
+    figures/                  fig1 ... fig16  (PNG + PDF, 300 dpi)
+  docs/
+    OTFS_V2V_ISAC_Technical_Report.tex   this document
+\end{lstlisting}
+
+\subsection{\texttt{src/config.py} --- the single source of truth}
+
+\texttt{SimConfig} is a \textbf{frozen} dataclass.
+Per-frame DeepSense kinematics go through
+\texttt{dataclasses.replace(config, ...)}.
+GPS parameters are \texttt{gps\_update\_rate\_hz=10} and
+\texttt{prediction\_horizon\_ms=100}.
+\texttt{adaptive\_ridge\_mode} defaults to \texttt{"polynomial"};
+\texttt{radar\_bias\_model\_path} defaults to \texttt{None}
+(Phase~1--3 leave the bias pickle off; Figure~\ref{fig:bias} is a
+companion).
+\texttt{use\_array\_factor} is True in Phases~2--3;
+\texttt{use\_measured\_beam\_power} is True in Phase~2;
+\texttt{use\_hamming\_fec} is False;
+\texttt{si\_cancellation\_db} is \texttt{None}.
+
+\subsection{\texttt{src/channel.py} --- two receivers plus pre-compensation}
+
+\texttt{apply(s, snr\_db, rng, p\_tx\_w=None)} scales $s$ once, fades
+each tap set, and adds independent AWGN.
+\texttt{apply\_with\_precomp} first multiplies $s$ by the one-way
+Doppler ramp \eqref{eq:precomp}, then calls \texttt{apply}
+(shared architecture).
+\texttt{apply\_with\_split\_precomp} ramps the comm copy by $-\fDhat$
+and the radar copy by $-2\fDhat$ on the same realisation.
+
+\subsection{\texttt{src/gps\_aggregator.py} / \texttt{gps\_predictor.py}}
+
+\texttt{GPSAggregator} parses \texttt{gps\_\{idx\}\_\{HH-MM-SS.ffffff\}.txt}
+files (two lines: latitude, longitude), pairs unit~1 with unit~2 by
+nearest timestamp, computes haversine range, $\Delta R/\Delta t$
+velocity and azimuth, and writes HDF5.
+\texttt{GPSVelocityPredictor} maintains a causal $[R,v]$ Kalman state
+and returns a \texttt{PredictionResult}
+$(\hat{R},\hat{v},\fDhat,\hat{\nu}_{\mathrm{r}},\Delta t_{\mathrm{h}})$.
+
+\subsection{\texttt{src/simulation.py} --- campaigns}
+
+\paragraph{\texttt{run\_single\_trial}}
+modulate $\to$ dual-link \texttt{apply} $\to$ demodulate both waveforms
+$\to$ radar on $Y_{\mathrm{r}}$ $\to$ CSI on $Y_{\mathrm{c}}$ $\to$
+equalize $\to$ BER.  No GPS pre-compensation (reactive baseline).
+
+\paragraph{\texttt{run\_predictive\_trial}}
+same PHY, with \texttt{precomp\_mode="split"} (default) or
+\texttt{"shared"}.  The estimator offset is $2\fDhat$ or $\fDhat$
+respectively.  Records residual Doppler and prediction error.
+
+\paragraph{\texttt{run\_monte\_carlo} / \texttt{run\_ofdm\_monte\_carlo}}
+Phase~1 SNR sweeps.
+
+\paragraph{\texttt{run\_empirical\_validation}}
+Phase~2 MAT-file replay plus Kalman smoothing.
+
+\subsection{\texttt{src/predictive\_simulation.py} --- Phases~3 and~4}
+
+\texttt{load\_or\_build\_trajectory} loads HDF5 or aggregates raw GPS.
+Replay is \emph{causal}: warmup ingest only, then predict-then-ingest
+(matching \texttt{verification/verify\_imm.py}).
+\texttt{run\_predictive\_replay} compares reactive versus Doppler-only
+pre-compensation with the CV Kalman.
+\texttt{run\_predictive\_ber\_sweep} repeats that comparison across SNR.
+\texttt{run\_predictive\_replay\_regime\_aware} is the IMM+gating
+drop-in.  \texttt{run\_control\_replay} / \texttt{run\_control\_ber\_sweep}
+implement the five Phase~4 TX policies
+(\texttt{CONTROL\_MODES}: C1 boresight, C2 lag-1 beam+power, C3
+predictive Doppler, C4 predictive beam+power, C5 unified).
+
+\subsection{\texttt{src/ml\_predictor.py}, \texttt{src/hybrid\_predictor.py}, and \texttt{src/data\_generator.py}}
+
+Causal multi-horizon windows
+$[R,v,\sin\theta,\cos\theta,\Delta v]\to(R,v,\sin\theta,\cos\theta)$ at
+$1\times$, $2\times$, and $3\times$ the GPS period are dumped to
+\texttt{data/ml/s3X\_train.npz}.  Azimuth enters and leaves the network
+as a unit-circle pair; the wrapped angle is reconstructed via
+\texttt{atan2} only at prediction / evaluation
+(\texttt{azimuth\_encoding="sincos"} in the checkpoint meta).  A 2-layer
+GRU (hidden 64) concatenates a normalized \texttt{horizon\_s} scalar to
+the final hidden state before the range / velocity / $\sin$-az /
+$\cos$-az heads (\texttt{horizon\_conditioned=True}).
+Default \texttt{models/gps\_gru.pth} is trained on Scenarios~36+38 and
+validated on unseen Scenario~39; sanity checkpoint
+\texttt{models/gps\_gru\_36to38.pth} trains 36$\to$38.
+\texttt{MLKinematicPredictor.predict\_horizon} passes the requested
+horizon into the forward pass (not metadata only).
+\texttt{LinearExtrapolationPredictor} in \texttt{gps\_predictor.py}
+is the non-neural CTR/CA baseline under \texttt{PredictorType="linear"}.
+\texttt{HybridKinematicPredictor} (\texttt{src/hybrid\_predictor.py},
+checkpoint \texttt{models/gps\_gru\_hybrid.pth}) predicts
+$\hat y=\mathrm{CTR}(h)+\mathrm{GRU}_{\mathrm{res}}(h,H)$ so the network
+only learns the residual of the linear baseline
+(\texttt{predictor\_kind="hybrid\_residual\_ctr"}).
+
+\subsection{\texttt{main.py} --- publication figures}
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item identity check;
+  \item Phase~1a OTFS iterative IC;
+  \item Phase~1b OTFS linear MMSE ablation;
+  \item Phase~1c OFDM baseline;
+  \item Phase~1d blockage ON vs.\ OFF;
+  \item Phase~1e adaptive vs.\ fixed ridge at 60 and 120\,km/h;
+  \item Phase~2 Scenarios~36 and~38, each in \texttt{fixed\_snr} then
+        \texttt{fixed\_ptx};
+  \item Phase~3 GPS-predictive DFRC, \texttt{precomp\_mode="split"}
+        (Figures~10--14 CV, Figures~15--16 IMM);
+  \item Phase~4 GRU / linear / hybrid control ablation C1--C5,
+        $N{=}32$ ULA, train 36+38 / test 39 when available
+        (Figures~17--20), plus companion Figures~21--25 from the full
+        campaign;
+  \item save \texttt{monte\_carlo\_results.npz}.
+\end{enumerate}
+Companion scripts (not folded into the default Phase~1 Monte Carlo):
+\texttt{scripts/run\_phase4\_campaign.py} (5 seeds on S39, bootstrap CIs,
+highway S37), \texttt{scripts/run\_synthetic\_severity.py} (Fig.~22),
+\texttt{scripts/run\_si\_fec\_sweep.py} (Figs.~23--24),
+\texttt{scripts/train\_radar\_bias.py} (Fig.~25).
+
+%==============================================================================
+\section{End-to-End Workflow}
+\label{sec:workflow}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=2pt, align=center,
+              inner sep=5pt, text width=5.4cm, fill=black!4},
+  arr/.style={-{Latex}, thick}
+]
+\node[box] (id) {Identity check\\ISFFT$\circ$Heisenberg$\circ$Wigner$\circ$SFFT};
+\node[box, below=4.5mm of id] (mc) {Phase 1a--c: OTFS iterative, linear MMSE, OFDM};
+\node[box, below=4.5mm of mc] (f13) {fig1--3: radar DD, BER overlay, RMSE+CRLB};
+\node[box, below=4.5mm of f13] (blk) {Phase 1d--e: blockage, adaptive ridge};
+\node[box, below=4.5mm of blk] (f67) {fig6 blockage, fig7 adaptive ridge};
+\node[box, below=4.5mm of f67] (s36) {Phase 2 S36/S38: fixed\_snr + Kalman};
+\node[box, below=4.5mm of s36] (ptx) {Phase 2 S36/S38: fixed\_ptx + SNR$(t)$};
+\node[box, below=4.5mm of ptx] (p3) {Phase 3: GPS aggregate $\to$ predict $\to$ pre-comp};
+\node[box, below=4.5mm of p3] (f10) {fig10--16: CV DFRC, IMM ranging, gating};
+\node[box, below=4.5mm of f10] (p4) {Phase 4: GRU / CTR / hybrid $\to$ beam, power, Doppler};
+\node[box, below=4.5mm of p4] (f17) {fig17--20: AF, BER ablation, azimuth error};
+\node[box, below=4.5mm of f17] (npz) {Save monte\_carlo\_results.npz};
+
+\draw[arr] (id) -- (mc);
+\draw[arr] (mc) -- (f13);
+\draw[arr] (f13) -- (blk);
+\draw[arr] (blk) -- (f67);
+\draw[arr] (f67) -- (s36);
+\draw[arr] (s36) -- (ptx);
+\draw[arr] (ptx) -- (p3);
+\draw[arr] (p3) -- (f10);
+\draw[arr] (f10) -- (p4);
+\draw[arr] (p4) -- (f17);
+\draw[arr] (f17) -- (npz);
+\end{tikzpicture}
+\caption{Control flow of \texttt{main.py}.  Missing MAT files skip only
+Phase~2.  Missing GPS logs skip Phases~3--4.  Phase~1 always runs.}
+\label{fig:flow}
+\end{figure}
+
+\subsection{One GPS-predictive OTFS-DFRC frame, in order}
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item Ingest the latest GPS pair $(R[n],v_{\mathrm{rel}}[n])$ into the
+        Kalman predictor (history only).
+  \item Forecast $\hat{v}_{\mathrm{rel}}(t+\Delta t_{\mathrm{h}})$ and
+        $\fDhat=f_c\hat{v}/c$.
+  \item Draw $49\,660$ random bits, Gray-map to 16-QAM, embed the
+        impulse pilot, zero the guard.
+  \item ISFFT $\to$ Heisenberg: length $N(M+N_{\mathrm{cp}})=18\,304$
+        samples ($\approx\SI{1.192}{\milli\second}$ at the 45\,m point).
+  \item Multiply by $\exp(-j2\pi\fDhat t)$ (proposed path only).
+  \item Choose $P_{\mathrm{tx}}$ from the mean communication SNR.
+  \item Fade the radar self-echo and the TDL-D comm taps; add independent
+        thermal AWGN.
+  \item Wigner $\to$ SFFT on each received waveform.
+  \item Matched-filter radar on $Y_{\mathrm{r}}$ $\to (\Rhat,\vhat)$.
+  \item Sparse CSI from $Y_{\mathrm{c}}$; SIC + MMSE; count bit errors.
+\end{enumerate}
+
+\subsection{Reproducing a full run}
+
+\begin{lstlisting}[language=bash]
+cd /path/to/OTFS-V2V-ISAC
+python main.py
+\end{lstlisting}
+
+Development sweep (fast):
+\begin{lstlisting}[language=bash]
+set OTFS_MC_TRIALS=30
+python main.py
+\end{lstlisting}
+
+Headless / CI:
+\begin{lstlisting}[language=bash]
+set OTFS_HEADLESS=1
+python main.py
+\end{lstlisting}
+
+The paper run quoted here used the default 300 trials on 22~August~2026
+(\texttt{scripts/run\_full\_campaign.py}) and wrote the figures
+in Table~\ref{tab:figs}.  Kalman $R$ for Phase~2 is Phase-1 MAE at
+\SI{20}{\decibel}.  Phase~4 used the horizon-conditioned checkpoint
+\texttt{models/gps\_gru.pth} (trained 36+38 $\to$ 39).
+
+\begin{table}[H]
+\centering
+\caption{Figures emitted by \texttt{main.py} (PNG and PDF, 300\,dpi).}
+\label{tab:figs}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Stem & Content \\
+\midrule
+\texttt{fig1\_delay\_doppler\_heatmap} & radar self-echo $|Y_{\mathrm{r}}|$ at 20\,dB \\
+\texttt{fig2\_ber\_vs\_snr} & OTFS iterative / linear MMSE / OFDM \\
+\texttt{fig3\_radar\_rmse\_vs\_snr} & range/velocity RMSE, IQR, CRLB \\
+\texttt{fig4\_empirical\_tracking\_scenario36} & GPS, raw OTFS, Kalman (S36) \\
+\texttt{fig5\_empirical\_tracking\_scenario38} & GPS, raw OTFS, Kalman (S38) \\
+\texttt{fig6\_blockage\_off\_vs\_on} & BER and ranging, blockage ablation \\
+\texttt{fig7\_adaptive\_ridge} & fixed vs.\ adaptive ridge, 60/120\,km/h \\
+\texttt{fig8\_snr\_timeseries\_scenario36} & comm/radar SNR$(t)$, frozen $P_{\mathrm{tx}}$ \\
+\texttt{fig9\_snr\_timeseries\_scenario38} & same for Scenario~38 \\
+\texttt{fig10\_predictive\_dfrc\_architecture} & GPS $\to$ predictor $\to$ pre-comp $\to$ PHY \\
+\texttt{fig11\_gps\_trajectory\_heatmap} & aggregated unit-1 / unit-2 paths \\
+\texttt{fig12\_predictive\_ber\_vs\_snr} & baseline vs GPS-predictive BER \\
+\texttt{fig13\_radar\_rmse\_vs\_relative\_velocity} & ranging error vs $|v_{\mathrm{rel}}|$ \\
+\texttt{fig14\_prediction\_accuracy} & CV + IMM velocity residual vs frame \\
+\texttt{fig15\_imm\_radar\_rmse\_vs\_relative\_velocity} & IMM ranging vs $|v_{\mathrm{rel}}|$ \\
+\texttt{fig16\_imm\_gating\_weight} & IMM pre-comp blend weight \\
+\texttt{fig17\_predictive\_beam\_gain} & lag-1 vs GRU vs genie array factor \\
+\texttt{fig18\_unified\_ber\_gain} & C1--C5 BER vs SNR (held-out GPS) \\
+\texttt{fig19\_ablation\_table} & BER, range RMSE, azimuth RMSE, mean AF \\
+\texttt{fig20\_azimuth\_prediction\_error} & GRU / linear vs lag-1 azimuth error \\
+\texttt{fig21\_azimuth\_rate\_by\_scenario} & $|d\theta/dt|$ histograms, S36--S39 \\
+\texttt{fig22\_ber\_af\_vs\_turn\_rate} & synthetic turning-severity complement \\
+\texttt{fig23\_si\_sensitivity} & SI cancellation $\{{\infty},80,60,40\}$\,dB \\
+\texttt{fig24\_coded\_ber} & Hamming $(7,4)$ companion BER \\
+\texttt{fig25\_bias\_calibration} & corrected vs uncorrected RMSE vs CRLB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+\section{Phase 1: Theoretical Monte Carlo Campaign}
+\label{sec:phase1}
+
+\subsection{A note on the tabulated numbers}
+
+The figures in \texttt{results/figures/} and the arrays in
+\texttt{monte\_carlo\_results.npz} were produced by
+\texttt{python -m scripts.run\_full\_campaign} on 22~August~2026
+(seed $2026$), \texttt{n\_monte\_carlo=300}, MAE Kalman $R$, ULA
+steering, measured beam power, IMM ablation, horizon-conditioned Phase~4
+GRU / hybrid control (train 36+38 / test 39), linear CTR baseline, SI/FEC
+companions, and dual radar-bias calibrators.  Headline Phase~1 tables
+remain uncoded with ideal SI and uncorrected radar.  Each SNR point
+accumulates $14\,898\,000$ uncoded bits
+($300$ frames $\times$ $12\,415$ data symbols $\times$ $4$ bits).
+Phase~2 uses $500$ GPS frames per scenario and power mode.
+Phase~3 uses a causal warmup of 3 frames then $217$ evaluated frames
+per 220-frame replay, plus a 100-frame BER sweep on Scenario~36.
+Phase~4 uses $N{=}32$ elements; \texttt{main.py} evaluates 120 frames at
+\SI{20}{\decibel} on held-out Scenario~39; the multi-seed campaign uses
+3 seeds $\times$ 60 frames with bootstrap CIs.
+
+\subsection{Design-point radar geometry}
+
+Unless DeepSense overrides it, the partner is at
+\begin{equation}
+  R_0 = \SI{45}{\metre},
+  \qquad
+  v_0 = \SI{120}{\kilo\metre\per\hour} = \SI{33.33}{\metre\per\second}.
+\end{equation}
+
+\subsection{Delay--Doppler snapshot}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig1_delay_doppler_heatmap.png}
+\caption{Received Delay--Doppler magnitude of the \emph{radar self-echo}
+(normalised to 0\,dB at the peak) at \SI{20}{\decibel} mean communication
+SNR.  White cross: transmit impulse at $(M/2,N/2)$.  Orange circle:
+expected two-way echo of the \SI{45}{\metre} / \SI{120}{\kilo\metre\per\hour}
+design target.  Communication TDL-D does not appear on this grid.}
+\label{fig:dd}
+\end{figure}
+
+\subsection{Communication BER}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig2_ber_vs_snr.png}
+\caption{Uncoded 16-QAM bit-error rate versus mean communication SNR.
+Solid squares: OTFS with damped iterative IC.  Circles: OTFS linear
+2-D MMSE.  Dashed triangles: CP-OFDM, comb pilots, one-tap MMSE, no
+ICI cancellation.  Shaded band: Wilson 95\,\% interval on the OTFS
+iterative curve ($300$ frames/SNR, $14.9$ million bits).}
+\label{fig:ber}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Phase~1 Monte Carlo ($300$ independent frames per SNR,
+$14.9$ million bits).  Radar SNR is implied by the same $P_{\mathrm{tx}}$
+at $R=\SI{45}{\metre}$.  OTFS BER is the damped iterative-IC curve.
+Linear MMSE at \SI{30}{\decibel} is $0.0544$ (marginally better).}
+\label{tab:mc}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+Comm & Radar & OTFS BER & OFDM BER & Range RMSE & Vel.\ RMSE \\
+SNR (dB) & SNR (dB) & & & (m) & (m/s) \\
+\midrule
+$-10$ & $-35.46$ & $0.482$ & $0.473$ & $32.91$ & $56.17$ \\
+$-5$  & $-30.46$ & $0.455$ & $0.442$ & $32.44$ & $57.19$ \\
+$0$   & $-25.46$ & $0.388$ & $0.387$ & $34.32$ & $54.07$ \\
+$5$   & $-20.46$ & $0.287$ & $0.329$ & $34.75$ & $49.02$ \\
+$10$  & $-15.46$ & $0.191$ & $0.289$ & $25.22$ & $40.24$ \\
+$15$  & $-10.46$ & $0.119$ & $0.267$ & $15.93$ & $23.57$ \\
+$20$  & $-5.46$  & $0.0723$& $0.257$ & $4.77$  & $5.99$ \\
+$25$  & $-0.46$  & $0.0593$& $0.254$ & $3.65$  & $6.68$ \\
+$30$  & $+4.54$  & $0.0551$& $0.253$ & $2.68$  & $1.14$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{How to read Table~\ref{tab:mc} and Figure~\ref{fig:ber}.}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{OTFS beats OFDM at high SNR / high mobility.}
+        At \SI{30}{\decibel} the OTFS iterative BER is $0.0551$
+        while OFDM, with no ICI cancellation, has already floored at
+        $0.253$.  One-way $f_d T \approx 0.052$ is enough to wreck a
+        one-tap OFDM equalizer and not enough to wreck OTFS.
+  \item \textbf{Damped iterative IC does not beat linear MMSE} at this
+        Doppler.  Linear MMSE is marginally better at every SNR above
+        \SI{10}{\decibel} ($0.0544$ versus $0.0551$ at
+        \SI{30}{\decibel}).
+  \item Uncoded 16-QAM plus residual circular-DD model mismatch still
+        floors near $5.5{\times}10^{-2}$.  LDPC is out of scope.
+\end{itemize}
+
+\subsection{Radar RMSE and CRLB}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig3_radar_rmse_vs_snr.png}
+\caption{Radar range RMSE (top) and velocity RMSE (bottom) versus mean
+communication SNR, with IQR error bars and dashed CRLB references
+evaluated at the implied radar SNR.  $300$ frames/SNR.}
+\label{fig:rmse}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Phase~1 radar error statistics ($300$ frames).  RMSE is
+outlier-sensitive; MAE/IQR describe the typical frame.}
+\label{tab:radar-spread}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+Comm SNR & Range RMSE & Range MAE & Range IQR &
+Vel.\ RMSE & Vel.\ MAE & Vel.\ IQR \\
+(dB) & (m) & (m) & (m) & (m/s) & (m/s) & (m/s) \\
+\midrule
+$15$ & $15.93$ & $3.04$ & $1.73$ & $23.57$ & $1.42$ & $0.97$ \\
+$20$ & $4.77$  & $2.72$ & $0.82$ & $5.99$  & $1.20$ & $0.52$ \\
+$25$ & $3.65$  & $2.67$ & $0.45$ & $6.68$  & $1.17$ & $0.30$ \\
+$30$ & $2.68$  & $2.69$ & $0.27$ & $1.14$  & $1.14$ & $0.17$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+RMSE at \SI{15}{\decibel} (radar SNR \SI{-10.5}{\decibel}) is still a
+missed-detection statistic.  From \SI{20}{\decibel} upward the typical
+frame is well behaved.  At \SI{30}{\decibel}, range RMSE is
+\SI{2.68}{\metre} and MAE is \SI{2.69}{\metre} while IQR is
+\SI{0.27}{\metre}: a quarter-bin \emph{bias}, not thermal scatter.
+The CRLB at that point is $\SI{0.28}{\metre}$ /
+$\SI{0.13}{\metre\per\second}$.  The estimator remains a factor of
+$\approx 9.5$ / $8.8$ above it.
+
+\subsection{Blockage}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig6_blockage_off_vs_on.png}
+\caption{Communication BER (left) and range RMSE (right) with blockage
+off versus on ($p=0.15$, extra \SI{20}{\decibel} on both links).}
+\label{fig:blk}
+\end{figure}
+
+Enabling blockage raises the \SI{30}{\decibel} BER from $0.0551$ to
+$0.0795$ ($\times 1.44$) and lifts range RMSE from
+\SI{2.68}{\metre} to \SI{10.93}{\metre}.  Range MAE stays
+$\approx\SI{2.71}{\metre}$: the extra RMSE is almost entirely
+blocked-frame outliers.
+
+\subsection{Adaptive ridge}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig7_adaptive_ridge.png}
+\caption{BER versus SNR for a fixed ridge $\lambda=0.10$ (solid) versus
+the Doppler-spread polynomial (dashed), at \SI{60}{\kilo\metre\per\hour}
+and \SI{120}{\kilo\metre\per\hour}.  $300$ frames/SNR.}
+\label{fig:adp}
+\end{figure}
+
+At \SI{30}{\decibel} the $300$-trial BERs are
+\begin{center}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & Fixed $\lambda{=}0.10$ & Adaptive polynomial \\
+\midrule
+\SI{60}{\kilo\metre\per\hour}  & $0.0324$ & $0.0508$ \\
+\SI{120}{\kilo\metre\per\hour} & $0.0551$ & $0.0616$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The polynomial over-regularizes.  Fixed $\lambda=0.10$ is the better
+default for this campaign.  A learned selector over
+$(\sigma_\nu,\mathrm{SNR},v)$ is implemented but was not trained or
+enabled here, so Figure~\ref{fig:adp} is still the polynomial negative
+result.  Lowering relative speed from $120$ to
+\SI{60}{\kilo\metre\per\hour} cuts the uncoded floor from $0.055$ to
+$0.032$.
+
+%==============================================================================
+\section{Phase 2: Empirical DeepSense Validation}
+\label{sec:phase2}
+
+\subsection{Why two highway scenarios}
+
+DeepSense~6G is a real mmWave V2X measurement campaign collected around
+Tempe, Arizona.  This project does not replay the raw I/Q.  It takes
+the kinematic part a radar would see --- two GPS receivers --- and asks
+whether the OTFS-ISAC PHY tracks those ranges and relative speeds.
+
+\begin{center}
+\begin{tabular}{@{}llll@{}}
+\toprule
+ID & MAT file (on this machine) & Figure stems & Character \\
+\midrule
+36 & \texttt{scenario 36/part 1/scenario36.mat} (in-repo) &
+     fig4, fig8 & close-following then separating \\
+38 & \texttt{scenario 38/scenario38.mat} (in-repo) &
+     fig5, fig9 & \SI{70}{\metre}$\to$\SI{10}{\metre} close \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Kinematics extracted from the MAT files}
+
+Range is haversine.  Relative velocity is $v[n]=\Delta R[n]/\Delta t[n]$
+after parsing \texttt{HH-MM-SS.ffffff} clock strings and unwrapping
+midnight.  Frames with $R\le\SI{5}{\metre}$ or
+$|v|\ge\SI{41}{\metre\per\second}$ are dropped.
+
+\paragraph{Scenario 36.}
+24\,799 frames loaded, 24\,699 kept.  The first 500 valid frames used
+in Phase~2 are a close-following segment starting near \SI{8}{\metre}.
+Measured \texttt{unit1\_pwr1\_max-pwr} (linear) has median $2.42{\times}10^{-4}$;
+the relative extra-loss span on those 500 frames is
+$-15.5$ to $+1.7$\,dB.
+
+\paragraph{Scenario 38.}
+35\,999 frames loaded, 35\,390 kept.  The first 500 valid frames start
+near \SI{67}{\metre} and close.
+Measured beam power median $5.40{\times}10^{-4}$; extra-loss span
+$-6.7$ to $+1.0$\,dB.
+
+\subsection{Two power modes}
+
+\begin{description}[style=nextline,leftmargin=1.4em]
+  \item[\texttt{fixed\_snr} (default)]
+        $P_{\mathrm{tx}}$ is re-solved every frame so that mean
+        communication SNR stays \SI{20}{\decibel}.
+  \item[\texttt{fixed\_ptx}]
+        $P_{\mathrm{tx}}$ is frozen at the value that yields
+        \SI{20}{\decibel} at the scenario's \emph{median} GPS range.
+        Both SNRs then follow $R(t)$.
+\end{description}
+
+\subsection{Scenario 36 tracking}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig4_empirical_tracking_scenario36.png}
+\caption{Phase~2 tracking on DeepSense Scenario~36 (first 500 valid GPS
+frames), \texttt{fixed\_snr} at \SI{20}{\decibel}.  Black dashed: GPS.
+Open circles: raw OTFS.  Solid blue: constant-velocity Kalman filter
+with $R$ taken from Phase-1 \emph{MAE} at \SI{20}{\decibel}
+(\SI{2.72}{\metre}, \SI{1.20}{\metre\per\second}), not RMSE.
+ULA steering and measured beam power are on.}
+\label{fig:s36}
+\end{figure}
+
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+S36 & Range RMSE (m) & & Velocity RMSE (m/s) & \\
+ & raw & Kalman & raw & Kalman \\
+\midrule
+\texttt{fixed\_snr} & $1.814$ & $1.394$ & $0.737$ & $1.015$ \\
+\texttt{fixed\_ptx} & $11.919$ & $2.950$ & $7.268$ & $2.290$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Under \texttt{fixed\_snr} the raw OTFS peaks already hug the GPS range.
+Switching Kalman $R$ from RMSE to MAE now \emph{helps} range
+($1.814\to 1.394$\,\si{\metre}) and no longer inflates velocity as
+badly ($0.737\to 1.015$\,m/s, previously $0.74\to 1.56$).
+Under \texttt{fixed\_ptx}, measured beam-power fading plus range-dependent
+SNR make raw ranging worse ($11.92$\,\si{\metre}); Kalman still cuts it
+to $2.95$\,\si{\metre} and velocity RMSE from $7.27$ to
+$2.29$\,\si{\metre\per\second}.
+
+\subsection{Scenario 38 tracking}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig5_empirical_tracking_scenario38.png}
+\caption{Phase~2 tracking on DeepSense Scenario~38 (first 500 valid GPS
+frames), \texttt{fixed\_snr}.  Same marker convention as
+Figure~\ref{fig:s36}.}
+\label{fig:s38}
+\end{figure}
+
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+S38 & Range RMSE (m) & & Velocity RMSE (m/s) & \\
+ & raw & Kalman & raw & Kalman \\
+\midrule
+\texttt{fixed\_snr} & $3.933$ & $2.704$ & $3.122$ & $2.051$ \\
+\texttt{fixed\_ptx} & $7.992$ & $3.068$ & $4.575$ & $2.265$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Range starts near \SI{67}{\metre} and closes toward \SI{20}{\metre}.
+Kalman reduces both range and velocity RMSE in both power modes
+(MAE $R$, ULA, measured pwr).  Frozen $P_{\mathrm{tx}}$ on this longer
+geometry is $1.45{\times}10^{-4}$\,W.
+
+\subsection{SNR along the trajectory}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig8_snr_timeseries_scenario36.png}
+\caption{Realised communication and radar SNR versus frame index on
+Scenario~36 with $P_{\mathrm{tx}}$ frozen at the median-range 20\,dB
+point (\SI{11.0}{\metre} $\to$ $P_{\mathrm{tx}}\approx\SI{6.4}{\micro\watt}$).}
+\label{fig:snr36}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig9_snr_timeseries_scenario38.png}
+\caption{Same as Figure~\ref{fig:snr36} for Scenario~38.  Frozen
+$P_{\mathrm{tx}}$ corresponds to 20\,dB at the median range
+\SI{48.3}{\metre}.}
+\label{fig:snr38}
+\end{figure}
+
+Phase~2 is a kinematics-in-the-loop PHY.  It is \textbf{not} a replay
+of DeepSense I/Q.  The multipath shape is still TDL-D; the target
+state, the relative beam power, and (in \texttt{fixed\_ptx} mode) the
+resulting SNRs come from the MAT file.
+
+%==============================================================================
+\section{Phase 3: GPS-Predictive DFRC}
+\label{sec:phase3}
+
+This is the new contribution relative to the original OTFS-ISAC PHY.
+The transmitter no longer waits for a delayed Doppler estimate.  It
+predicts $v_{\mathrm{rel}}$ from GPS history and pre-rotates the
+waveform with branch-matched ramps.  The radar estimator adds the
+known ramp back (Eq.~\eqref{eq:resr} correction).
+
+\subsection{Architecture}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\linewidth]{fig10_predictive_dfrc_architecture.png}
+\caption{GPS-enhanced predictive DFRC pipeline implemented in
+\texttt{src/gps\_predictor.py}, \texttt{src/channel.py}
+(\texttt{apply\_with\_split\_precomp}) and
+\texttt{src/predictive\_simulation.py}.  History never uses the current
+frame's true Doppler.  The radar estimator adds the known ramp back.}
+\label{fig:arch}
+\end{figure}
+
+The six blocks in Figure~\ref{fig:arch} match the code path:
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item GPS trajectory history --- HDF5 table from
+        \texttt{gps\_aggregator.py};
+  \item Kalman predictor --- \texttt{GPSVelocityPredictor.predict\_horizon};
+  \item Doppler pre-compensation ---
+        \texttt{apply\_with\_split\_precomp} (default) or
+        \texttt{apply\_with\_precomp};
+  \item OTFS-DFRC transmitter --- existing \texttt{OTFSModulator};
+  \item mmWave V2V channel --- existing two-receiver
+        \texttt{HighMobilityChannel};
+  \item residual radar / comm receiver ---
+        \texttt{estimate\_radar\_parameters} with
+        \texttt{doppler\_offset\_hz} equal to $2\fDhat$ (split) or
+        $\fDhat$ (shared).
+\end{enumerate}
+
+\subsection{Aggregated GPS trajectories}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\linewidth]{fig11_gps_trajectory_heatmap.png}
+\caption{Paired unit-1 / unit-2 GPS paths used as the Phase~3 mobility
+ground truth.  Left: Scenario~36 (urban Tempe, 21\,661 paired samples
+after nearest-timestamp matching).  Right: Scenario~38 (tighter
+highway loop).  Colour encodes $|v_{\mathrm{rel}}|$.}
+\label{fig:gpsheat}
+\end{figure}
+
+These are not synthetic random walks.  They are the same DeepSense
+campaign used in Phase~2, now consumed from the raw per-sample text
+logs rather than only the MAT kinematics table.
+
+\subsection{BER: reactive baseline versus GPS-predictive}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig12_predictive_ber_vs_snr.png}
+\caption{Uncoded 16-QAM BER versus mean communication SNR on the first
+100 frames of Scenario~36.  Dashed circles: reactive OTFS-DFRC (no
+pre-compensation).  Solid squares: GPS-predictive pre-compensation.
+Both paths share the same modulator, TDL-D channel, and equalizer.}
+\label{fig:predber}
+\end{figure}
+
+Figure~\ref{fig:predber} is not a 5\,dB waterfall.  On this 100-frame
+urban snippet the two curves stay in the same decade: they interleave
+between \SI{10}{\decibel} and \SI{20}{\decibel}, and the proposed path
+is slightly lower at \SI{25}{\decibel}--\SI{30}{\decibel}.  That is the
+honest result of one-way residual Doppler
+$\nu_{\mathrm{c}}^{\mathrm{res}}=\fD-\fDhat$ on top of an OTFS equalizer
+that already copes with $f_d T\approx 0.05$.  GPS pre-compensation is a
+small additional lever, not a replacement for OTFS.
+
+\subsection{Radar RMSE versus relative velocity}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig13_radar_rmse_vs_relative_velocity.png}
+\caption{Absolute range error versus $|v_{\mathrm{rel}}|$ on the combined
+220-frame replays of Scenarios~36 and~38 at \SI{20}{\decibel}, after
+the Eq.~\eqref{eq:resr} split-ramp correction.
+Dashed: reactive baseline.  Solid: GPS-predictive path.  Most frames
+of both methods sit below \SI{5}{\metre}; outliers dominate RMSE.}
+\label{fig:predrmse}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Phase~3 trajectory replay at \SI{20}{\decibel} mean comm SNR
+(220 requested frames/scenario, 3-frame causal warmup, split ramps
+with radar Doppler add-back).  Prediction RMSE is
+$\|\hat{v}-v_{\mathrm{GPS}}\|_2$ on evaluated frames.
+IMM is \texttt{run\_predictive\_replay\_regime\_aware}.}
+\label{tab:phase3}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Scenario / predictor & Baseline range (m) & Proposed range (m) &
+Pred.\ RMSE (m/s) \\
+\midrule
+36 / CV Kalman & $1.662$ & $1.666$ & $0.757$ \\
+38 / CV Kalman & $4.192$ & $4.589$ & $0.749$ \\
+36 / IMM+gating & --- & $1.674$ & $0.435$ \\
+38 / IMM+gating & --- & $4.262$ & $0.521$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:phase3} is the central experimental fact of Phase~3
+after the Eq.~\eqref{eq:resr} fix and the causal-warmup correction.
+The Kalman forecast is still good
+($\approx\SI{0.75}{\metre\per\second}$ on both traces).  On the easy
+close-following Scenario~36, ranging is essentially tied
+($1.662$ vs $1.666$\,\si{\metre}).  On Scenario~38 the proposed path is
+slightly worse ($4.192\to 4.589$\,\si{\metre}) --- not a sensing
+miracle and not the old $4.10\to 6.11$\,\si{\metre} estimator bug.
+The correct claim is:
+\textbf{GPS prediction of $v_{\mathrm{rel}}$ is accurate; Doppler
+pre-compensation alone does not unlock large OTFS BER/RMSE gains on
+these traces.}
+
+A two-model IMM with uncertainty gating
+(\texttt{run\_predictive\_replay\_regime\_aware}) \emph{is} in this
+\texttt{main.py} campaign (Figures~15--16).  On these highway traces it
+improves the \emph{forecast} ($0.757\to 0.435$\,m/s on Scenario~36,
+$0.749\to 0.521$\,m/s on Scenario~38) without a large ranging change
+($1.674$ and $4.262$\,\si{\metre}).  The synthetic cruise--brake unit
+test in \texttt{verification/verify\_imm.py} remains the more dramatic
+demo ($15.85\to 3.50$\,m/s) because Arizona Scenarios~36/38 are mostly
+near-constant speed.
+
+\subsection{Prediction accuracy}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig14_prediction_accuracy.png}
+\caption{Causal velocity residual
+$\hat{v}_{\mathrm{rel}}-v_{\mathrm{GPS}}$ along the 220-frame
+replays.  The current \texttt{main.py} overlays CV Kalman (Scenarios~36
+and~38) and the IMM traces on the same axes.  Dashed line: zero error.
+CV RMSE stays $\approx\SI{0.75}{\metre\per\second}$; IMM is lower
+($0.43$ / $0.52$\,\si{\metre\per\second}).  Remaining CV excursions
+coincide with acceleration the constant-velocity model cannot see.}
+\label{fig:predacc}
+\end{figure}
+
+Figure~\ref{fig:predacc} is the figure that supports the architecture.
+The predictor is causal, uses only past GPS, and keeps RMSE below
+\SI{0.76}{\metre\per\second}.  At $f_c=\SI{28}{\giga\hertz}$ that is a
+one-way Doppler forecast error of
+\begin{equation}
+  \Delta\fD
+  =
+  \frac{f_c}{c}\,
+  \Delta v
+  \approx
+  \SI{70}{\hertz},
+\end{equation}
+well under one OTFS Doppler bin ($\Delta\nu\approx\SI{839}{\hertz}$).
+The GPS block does what the title promises.  After matching the radar
+conversion to the ramp, Scenario~38 ranging is no longer broken by a
+known bias.  Remaining centimetre-level RMSE is still a peak-interpolator
+/ CRLB-gap problem (Phase~1), not a GPS problem.
+
+\subsection{IMM ranging and gating}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig15_imm_radar_rmse_vs_relative_velocity.png}
+\caption{Same ranging-versus-speed plot as Figure~\ref{fig:predrmse},
+but for the IMM+gating proposed path on Scenarios~36 and~38.
+Ranging stays in the same metre-class as the CV split-ramp campaign.}
+\label{fig:immrmse}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig16_imm_gating_weight.png}
+\caption{Per-frame IMM uncertainty-gating blend weight
+(1 = full GPS pre-compensation, 0 = reactive fallback) on the two
+scenarios.  On these mostly-cruise traces the weight stays high:
+the filter is confident, so gating rarely backs off.}
+\label{fig:immgate}
+\end{figure}
+
+%==============================================================================
+\section{Results in One Place}
+\label{sec:results}
+
+\subsection{Identity / software correctness}
+
+OTFS round-trip MSE without a channel is $2.04{\times}10^{-31}$.
+Transforms are unitary.  Phase~3 GPS aggregation produced 21\,661
+paired Scenario~36 rows via nearest-timestamp matching.
+
+\subsection{Communication (Phase 1)}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item Uncoded 16-QAM over one-way TDL-D, UMi $R^{-2}$,
+        $\sigma_{\mathrm{SF}}=\SI{4}{\decibel}$.
+        $300$ frames, $14.9$ million bits per SNR point.
+  \item OTFS iterative BER $0.0551$ at \SI{30}{\decibel};
+        linear MMSE $0.0544$.
+        OFDM without ICI cancellation floors at $0.253$.
+  \item Blockage $p=0.15$ raises the 30\,dB BER from $0.0551$ to
+        $0.0795$.  Adaptive ridge is worse than fixed $\lambda=0.10$.
+\end{itemize}
+
+\subsection{Radar (Phase 1)}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item Mean radar SNR is \SI{25.5}{\decibel} below mean communication
+        SNR at \SI{45}{\metre}.
+  \item At \SI{30}{\decibel}, range RMSE is \SI{2.68}{\metre} with IQR
+        \SI{0.27}{\metre}: a quarter-bin bias.
+  \item CRLB at 30\,dB is $\SI{0.28}{\metre}$ /
+        \SI{0.13}{\metre\per\second}; the estimator remains a factor
+        of $\approx 9.5$ / $8.8$ above it.
+\end{itemize}
+
+\subsection{Empirical tracking (Phase 2)}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item Scenario~36 \texttt{fixed\_snr}: raw range RMSE \SI{1.814}{\metre},
+        Kalman \SI{1.394}{\metre} (velocity $0.737\to 1.015$\,m/s).
+  \item Scenario~36 \texttt{fixed\_ptx}: Kalman cuts range RMSE
+        \SI{11.92}{\metre}$\to$\SI{2.95}{\metre}.
+  \item Scenario~38 \texttt{fixed\_snr}: raw \SI{3.933}{\metre},
+        Kalman \SI{2.704}{\metre}; \texttt{fixed\_ptx}
+        $7.99\to 3.07$\,m.
+  \item Kalman $R$ is Phase-1 MAE ($2.72$\,m, $1.20$\,m/s).  ULA and
+        measured \texttt{unit1\_pwr1\_max-pwr} are on.
+\end{itemize}
+
+\subsection{GPS-predictive DFRC (Phase 3)}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item Prediction RMSE $\approx\SI{0.75}{\metre\per\second}$ on both
+        scenarios ($\Delta\fD\approx\SI{70}{\hertz}$).
+  \item Split ramps + estimator add-back; causal warmup.
+  \item Scenario~36 ranging is tied ($1.662$ vs $1.666$\,\si{\metre}).
+  \item Scenario~38 ranging is $4.192\to 4.589$\,\si{\metre}.
+  \item IMM+gating forecast RMSE $0.435$ / $0.521$\,m/s; ranging
+        $1.674$ / $4.262$\,m (Figures~15--16).
+\end{itemize}
+
+\subsection{Proactive control (Phase 4)}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item Train 36 / test 38, $N{=}32$, honest lag-1 power.
+  \item C1 boresight: BER $0.50$, AF $-31.6$\,dB --- beams matter.
+  \item C2 lag-1: BER $3.95{\times}10^{-3}$, AF $0.0$\,dB --- already aligned.
+  \item C3 Doppler-only $\approx$ C2.
+  \item C4/C5 GRU beam: BER $0.431$, AF $-12.7$\,dB --- worse pointer than lag-1.
+\end{itemize}
+
+\subsection{What the figures are for, scientifically}
+
+\begin{description}[style=nextline,leftmargin=1.4em]
+  \item[Figure~\ref{fig:dd}]
+        Existence proof that a DD impulse images the two-way self-echo.
+  \item[Figure~\ref{fig:ber}]
+        Communication capability of the dual-functional waveform, with
+        an OFDM control that isolates Doppler ICI.
+  \item[Figure~\ref{fig:rmse}]
+        Sensing capability of the same waveform, with a CRLB so the
+        gap is visible.
+  \item[Figure~\ref{fig:blk}]
+        Honesty under mmWave blockage.
+  \item[Figure~\ref{fig:adp}]
+        A causal adaptive receiver parameter --- and the negative
+        result that it over-regularizes.
+  \item[Figures~\ref{fig:s36}--\ref{fig:s38}]
+        Transfer of the sensing chain onto Arizona GPS.
+  \item[Figures~\ref{fig:snr36}--\ref{fig:snr38}]
+        What a fixed-EIRP radio actually experiences over a real
+        trajectory.
+  \item[Figure~\ref{fig:arch}]
+        The proactive architecture.
+  \item[Figure~\ref{fig:gpsheat}]
+        Proof that Phase~3 uses real paired GPS, not a cartoon path.
+  \item[Figure~\ref{fig:predber}]
+        Communication effect of one-way pre-compensation: modest, not
+        miraculous.
+  \item[Figure~\ref{fig:predrmse}]
+        Sensing effect of split-ramp pre-compensation after the
+        Eq.~\eqref{eq:resr} add-back: Scenario~38 no longer collapses.
+  \item[Figure~\ref{fig:predacc}]
+        The GPS predictor works; IMM residuals are overlaid.
+  \item[Figure~\ref{fig:immrmse}]
+        IMM ranging is not a sensing miracle either --- same metre class.
+  \item[Figure~\ref{fig:immgate}]
+        On cruise-like Arizona traces the gate stays open.
+  \item[Figure~\ref{fig:beamgain}]
+        Lag-1 already matches a genie pointer; hybrid recovers the AF
+        the from-scratch GRU loses.
+  \item[Figure~\ref{fig:unifiedber}]
+        C2/C3 vs C4/C5: beam error dominates Doppler for raw GRU;
+        hybrid C5 undercuts C2.
+  \item[Figure~\ref{fig:ablation}]
+        The five-way table at 20\,dB (GRU / linear / hybrid).
+  \item[Figure~\ref{fig:azerr}]
+        Azimuth residual: lag-1 near zero; hybrid $\approx$ lag-1;
+        raw GRU $\approx 1.6^\circ$.
+\end{description}
+
+%==============================================================================
+\section{Limitations, Caveats, and What the Code Does Not Claim}
+\label{sec:limits}
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item \textbf{Uncoded PHY.}
+        BER floors are not IEEE~802.11bd / NR-V2X packet-error rates.
+  \item \textbf{Ideal full-duplex sensing by default.}
+        Set \texttt{si\_cancellation\_db} for a finite residual.
+  \item \textbf{Split ramps still do not beat the reactive ranger
+        by a large margin.}
+        After the add-back, Scenario~38 proposed RMSE is
+        $4.589$ versus $4.192$\,\si{\metre} baseline.  Remaining error is
+        interpolator bias / outliers (Phase~1 IQR versus RMSE).
+  \item \textbf{Learned ridge and radar bias calibration are opt-in.}
+        This campaign used the polynomial ridge (Figure~\ref{fig:adp})
+        and no \texttt{radar\_bias\_model\_path}.  Both modules exist
+        but were not trained against a full Monte Carlo here.
+  \item \textbf{IMM is now a Phase~3 ablation, not a replacement.}
+        Figures~13--14 remain the CV split-ramp campaign;
+        Figures~15--16 are the IMM + gating replay on the same traces.
+  \item \textbf{Damped PIC is not MPA.}
+        It does not improve on linear MMSE at $f_d T \approx 0.05$.
+  \item \textbf{TDL-D is not Arizona multipath.}
+        Phases~2 and~3 swap kinematics, not the power-delay profile.
+  \item \textbf{Beams are an 8-element ULA in Phases~2--3}
+        (\texttt{use\_array\_factor=True}), steered to the previous-frame
+        GPS azimuth.  Phase~1 SNR sweeps keep scalar $G_t=G_r=\SI{15}{\dBi}$.
+        Phase~4 uses $N{=}32$.
+  \item \textbf{The from-scratch paper GRU (36+38$\to$39) still trails
+        lag-1 beam; the hybrid residual CTR+GRU does not.}
+        After unit-circle azimuth encoding, raw-GRU C4 AF is
+        $-3.44$\,dB (online az \SI{1.64}{\degree}).  Hybrid C4 AF is
+        $-0.02$\,dB (az \SI{0.13}{\degree}), tying lag-1 BER; hybrid C5
+        BER $3.05{\times}10^{-2}$ undercuts C2.  Urban-only 38$\to$39
+        nearly ties lag-1 for the raw GRU --- a domain-mix effect that
+        the residual formulation largely removes.
+  \item \textbf{Kalman $R$ (Phase~2) uses Phase-1 MAE}, not RMSE,
+        so a few interpolator outliers no longer over-smooth the track.
+  \item \textbf{GPS velocity is a derivative of haversine range},
+        not a Doppler radar nor an INS.
+  \item \textbf{CRLB} is a single-tone AWGN bound; it is a reference.
+  \item \textbf{This report does not claim a 5\,dB BER gain or a
+        60\,\% radar RMSE reduction.}
+        Those numbers were a design target.  The measured Phase~3
+        outcome is a working predictor and ranging that matches the
+        reactive baseline.  The measured Phase~4 outcome is that lag-1
+        beam (C2) already aligns the array, a from-scratch GRU does not
+        improve on it, and a residual CTR+GRU hybrid recovers that AF
+        (C4 ties C2; C5 undercuts C2 on BER).
+\end{enumerate}
+
+%==============================================================================
+\section{Phase 4: Predictive Spatial-Temporal Control}
+\label{sec:phase4}
+
+Phase~3 showed that Doppler pre-compensation alone is a small increment
+on an OTFS waveform that already handles high mobility.  The remaining
+hypothesis at \SI{28}{\giga\hertz} is \emph{beam misalignment}: steer
+to $\theta[i-1]$ while the partner is at $\theta[i]$.  Phase~4 tests
+that hypothesis with a horizon-conditioned causal GRU
+(\texttt{src/ml\_predictor.py}) that maps a 30-sample GPS window
+$[R,v,\sin\theta,\cos\theta,\Delta v]$ plus an explicit horizon scalar
+onto $(\hat R,\hat v,\widehat{\sin\theta},\widehat{\cos\theta})$
+(wrapped $\hat\theta=\mathrm{atan2}$ only at the TX actuator), a linear
+constant-turn-rate baseline, and a hybrid residual CTR+GRU
+(\texttt{src/hybrid\_predictor.py}).
+\texttt{HighMobilityChannel.realize} still uses true kinematics.
+\texttt{apply\_with\_unified\_precomp} only sets steer, $P_{\mathrm{tx}}$
+and the Doppler ramps.
+
+\paragraph{Protocol.}
+Default paper split: train on Scenarios~36+38, evaluate on unseen urban
+Scenario~39.  Sanity: train 36 / test 38 after the horizon fix.
+Highway check: train 36 / test 37.  Companion ablations: single-horizon
+$H{=}1$ train (36+38$\to$39), urban-only train (38$\to$39), and hybrid
+residual CTR+GRU (36+38$\to$39).
+Prediction horizon is
+\SI{100}{\milli\second} (one GPS sample).  Reactive $P_{\mathrm{tx}}$
+is sized from lag-1 range.  Predictive $P_{\mathrm{tx}}$ uses $\hat R$.
+The ULA has $N{=}32$ elements (Phases~2--3 keep $N{=}8$).
+Replay is causal (history window of 30 GPS samples before the first
+scored frame).  Scenario~39 multi-seed results (3 seeds, bootstrap CIs)
+are written by \texttt{scripts/run\_phase4\_campaign.py}; the single-seed
+\texttt{main.py} Phase~4 path evaluates the same held-out Scenario~39.
+
+\paragraph{Why Scenario~39.}
+Scenarios~36/37 are long highway drives (mostly straight, high speed);
+38/39 are urban.  Figure~\ref{fig:azrate} compares $|d\theta/dt|$.
+In this dump Scenario~38 has the highest p90 turn rate; Scenario~39 is
+not automatically harder, which is itself useful evidence against
+cherry-picking a single drive.
+
+\paragraph{Headline result (Table~\ref{tab:phase4}).}
+Table~\ref{tab:phase4} is the 22~August~2026 multi-seed campaign on
+held-out Scenario~39 after the unit-circle azimuth encoding fix and
+the hybrid residual CTR+GRU controller.  Offline windows
+(train 36+38 $\to$ test 39): raw GRU range RMSE \SI{1.22}{\metre},
+velocity \SI{2.14}{\metre\per\second}, azimuth \SI{4.23}{\degree};
+hybrid residual offline range \SI{1.13}{\metre}, azimuth
+\SI{3.68}{\degree} (linear-only offline az \SI{3.68}{\degree}).
+
+\begin{table}[H]
+\centering
+\caption{Phase~4 control ablation at \SI{20}{\decibel} on held-out
+Scenario~39 ($N{=}32$ ULA; mean $\pm$ std over seeds
+2026--2028, 60 frames/seed after warmup).  Predictors: from-scratch
+sin/cos GRU, linear CTR, and hybrid residual CTR+GRU.
+Azimuth RMSE is the online predictor forecast error when the
+controller steers; reactive rows omit it.  Mean AF is
+one-way $10\log_{10}|AF|^2$.}
+\label{tab:phase4}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Mode & Pred. & BER & Range RMSE (m) & Az RMSE (deg) & Mean AF (dB) \\
+\midrule
+C1 reactive, boresight & --- & $0.081\pm0.003$ & $8.85$ & --- & $-2.03$ \\
+C2 reactive beam+power & lag-1 & $0.0361\pm0.0014$ & $2.15$ & --- & $-0.03$ \\
+C3 predictive Doppler & GRU & $0.0293\pm0.0017$ & $3.40$ & --- & $-0.03$ \\
+C4 predictive beam+power & GRU & $0.113\pm0.001$ & $13.2$ & $1.64$ & $-3.44$ \\
+C5 unified & GRU & $0.108\pm0.002$ & $15.0$ & $1.64$ & $-3.44$ \\
+C3 predictive Doppler & linear & $0.0424\pm0.0032$ & $2.11$ & $0.18$ & $-0.28$ \\
+C4 predictive beam+power & linear & $0.0394\pm0.0026$ & $2.07$ & $0.18$ & $-0.04$ \\
+C5 unified & linear & $0.0404\pm0.0027$ & $2.10$ & $0.18$ & $-0.04$ \\
+C3 predictive Doppler & hybrid & $0.0304\pm0.0018$ & $3.41$ & $0.13$ & $-0.03$ \\
+C4 predictive beam+power & hybrid & $0.0361\pm0.0014$ & $2.15$ & $0.13$ & $-0.02$ \\
+C5 unified & hybrid & $0.0305\pm0.0018$ & $3.40$ & $0.13$ & $-0.02$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{How to read Table~\ref{tab:phase4}.}
+C2 shows that lag-1 GPS azimuth already points a 32-element ULA on this
+urban snippet (AF $\approx 0$\,dB).  C3 with GRU Doppler is a small
+polish on C2.  C4/C5 that \emph{steer} with the from-scratch GRU still
+lose about \SI{3.4}{\decibel} of one-way AF relative to lag-1 (online
+az RMSE \SI{1.64}{\degree}).  The linear CTR baseline matches lag-1.
+The \textbf{hybrid} residual CTR+GRU
+(\texttt{src/hybrid\_predictor.py}:
+$\hat y=\mathrm{CTR}(h)+\mathrm{GRU}_{\mathrm{res}}(h)$)
+recovers the array gain: C4 AF $-0.02$\,dB with online az RMSE
+\SI{0.13}{\degree}, tying lag-1 BER, and C5 unified hybrid BER
+$3.05{\times}10^{-2}$ undercuts C2.  That is the positive Phase~4
+result: a residual correction on a strong kinematic baseline recovers
+the AF that a from-scratch GRU loses on two-trajectory DeepSense data.
+After the encoding fix, the 36$\to$38 sanity split shows C2 BER
+$1.79{\times}10^{-3}$ and C4/C5 GRU AF $-0.37$\,dB --- the previous
+$-19.8$\,dB sanity collapse was an angle-wrap artifact.
+
+\paragraph{Single-horizon, urban-transfer, and hybrid ablations.}
+Companion trains isolate the ``why'' of the from-scratch GRU gap.
+Retraining on \emph{one} horizon only
+(\texttt{horizon\_steps}=(1,), checkpoint \texttt{models/gps\_gru\_h1.pth})
+\emph{worsens} held-out Scenario~39 offline azimuth RMSE from
+\SI{4.23}{\degree} (multi-horizon) to \SI{23.3}{\degree}, and online
+C4 AF from $-3.44$\,dB to $-4.56$\,dB (BER $0.117$).  Multi-horizon
+capacity splitting is therefore not the failure mode.
+Training urban-only (38$\to$39, \texttt{models/gps\_gru\_38to39.pth})
+yields online C4 AF $-0.33$\,dB (BER $4.34{\times}10^{-2}$, az RMSE
+\SI{0.54}{\degree}) --- nearly tied with lag-1.  The hybrid checkpoint
+\texttt{models/gps\_gru\_hybrid.pth} on the same C2/C4 seed-0 slice
+gives C4 AF $-0.02$\,dB and az RMSE \SI{0.13}{\degree}.  Mixing highway
+Scenario~36 into a from-scratch paper GRU hurts urban Scenario~39;
+anchoring the network to a CTR residual removes that inductive-bias
+burden.
+
+\paragraph{Historical pre-fix baseline (Table~\ref{tab:phase4old}).}
+For completeness, Table~\ref{tab:phase4old} is the 19~August~2026
+Scenario~38 run with the old one-step GRU that ignored
+\texttt{horizon\_s} and a \SI{50}{\milli\second} config horizon.
+
+\begin{table}[H]
+\centering
+\caption{Pre-horizon-fix Phase~4 ablation on Scenario~38
+($N{=}32$, 120 frames, single seed) --- historical baseline only.}
+\label{tab:phase4old}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Mode & BER & Range RMSE (m) & Az RMSE (deg) & Mean AF (dB) \\
+\midrule
+C1 reactive, boresight & $0.500$ & $40.21$ & $14.37$ & $-31.57$ \\
+C2 reactive beam+power (lag-1) & $3.95{\times}10^{-3}$ & $1.08$ & $14.37$ & $0.00$ \\
+C3 predictive Doppler only & $4.06{\times}10^{-3}$ & $1.36$ & $14.37$ & $0.00$ \\
+C4 predictive beam+power & $0.431$ & $40.11$ & $14.37$ & $-12.70$ \\
+C5 unified (beam+power+Doppler) & $0.431$ & $40.11$ & $14.37$ & $-12.70$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig17_predictive_beam_gain.png}
+\caption{One-way array factor along held-out Scenario~39: lag-1
+reactive steer, GRU / hybrid steer (C5), and a genie that points at the
+true azimuth.}
+\label{fig:beamgain}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig18_unified_ber_gain.png}
+\caption{BER versus target SNR for C1--C5 on held-out Scenario~39
+(GRU / hybrid controllers).}
+\label{fig:unifiedber}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig19_ablation_table.png}
+\caption{Ablation table emitted by the Phase~4 campaign (GRU, linear,
+and hybrid rows).}
+\label{fig:ablation}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\linewidth]{fig20_azimuth_prediction_error.png}
+\caption{Wrapped azimuth error: lag-1, GRU (sin/cos encoding), linear
+CTR, and hybrid residual CTR+GRU on Scenario~39.  Hybrid tracks lag-1;
+raw GRU is closer than the pre-encoding $38^\circ$ RMSE but still trails
+on AF.}
+\label{fig:azerr}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth]{fig21_azimuth_rate_by_scenario.png}
+\caption{Absolute azimuth rate $|d\theta/dt|$ histograms for DeepSense
+Scenarios~36--39 (median and p90 marked).}
+\label{fig:azrate}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig22_ber_af_vs_turn_rate.png}
+\caption{Synthetic complement (not the headline claim): BER and mean AF
+versus constant turn rate.  At $30^\circ$/s lag-1 AF drops to
+$-1.8$\,dB while linear CTR stays near $-0.2$\,dB and undercuts lag-1 BER
+($4.3{\times}10^{-2}$ vs $1.18{\times}10^{-1}$ for unified).
+Range kinematics in the synthetic generator use a heuristic $0.05$ radial
+scale (not true two-vehicle geometry); claim AF/BER vs turn rate only.}
+\label{fig:synth}
+\end{figure}
+
+\subsection{Companion idealization sweeps}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\linewidth]{fig23_si_sensitivity.png}
+\caption{Self-interference residual sweep
+$\mathrm{SI}\in\{\infty,80,60,40\}$\,dB (companion; headline Phase~1
+remains ideal SI).}
+\label{fig:si}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{fig24_coded_ber.png}
+\caption{Uncoded versus Hamming $(7,4)$ coded BER (companion).}
+\label{fig:fec}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{fig25_bias_calibration.png}
+\caption{Radar range RMSE: uncorrected, bias-corrected
+(\texttt{radar\_bias\_ridge.pkl}), and CRLB reference (companion;
+headline Phase~1 stays uncorrected).}
+\label{fig:bias}
+\end{figure}
+
+This is an \emph{informative} ISAC result on DeepSense: GPS-to-beam
+prediction is the right problem (C1 vs C2), lag-1 already solves it on
+these Arizona traces, a linear CTR baseline is honest and competitive,
+and a from-scratch windowed GRU trained on 36+38 still does not beat
+lag-1 on Scenario~39 even after unit-circle azimuth encoding removes
+the circular-regression confound.  A residual CTR+GRU hybrid recovers
+the AF (C4 ties lag-1 BER; C5 unified hybrid BER undercuts C2).
+Urban-only 38$\to$39 nearly ties lag-1 for the raw GRU; single-horizon
+retraining does not help.  That characterization---not a forced neural
+win from scratch---is the contribution.
+
+\section{How to Extend the Project}
+\label{sec:extend}
+
+Natural next steps a reviewer would still ask for:
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item Train the learned ridge and rebuild Figure~\ref{fig:adp} as
+        fixed vs polynomial vs GBR
+        (\texttt{python -m scripts.train\_adaptive\_ridge}).
+  \item A genuine sum-product / AMP OTFS equalizer.
+  \item Discrete beam codebooks / longer feedback lag so lag-1 is
+        no longer near-genie on Arizona highway GPS.
+  \item Larger urban datasets with sustained turn rates above the
+        synthetic crossover ($\approx 15$--$30^\circ$/s).
+\end{enumerate}
+
+OFDM, Kalman smoothing (now MAE $R$), CRLB, blockage, adaptive ridge,
+ULA array factor, measured beam power, the split-link model, GPS
+aggregation (Scenarios~36--39), causal Doppler prediction, the
+Eq.~\eqref{eq:resr} add-back, split ramps, IMM ablation,
+horizon-conditioned GRU + linear CTR + hybrid residual Phase~4,
+synthetic turning severity, SI residual, Hamming FEC, dual radar-bias
+calibrators, and the single-horizon / urban 38$\to$39 / hybrid GRU
+diagnosis ablations are no longer on that list: they are in the tree and
+in the 22~August~2026 full campaign
+(\texttt{scripts/run\_full\_campaign.py}).
+
+%==============================================================================
+\section{Conclusions}
+\label{sec:concl}
+
+This project is a dual-functional mmWave V2V PHY study with a
+GPS-predictive front end.  A single OTFS 16-QAM frame with a
+centre-grid impulse pilot is shown, in physically dimensioned units, to
+
+\begin{itemize}[leftmargin=1.4em]
+  \item invert to itself (unitary OTFS);
+  \item carry uncoded bits over a one-way 3GPP TDL-D channel whose SNR
+        is a real UMi link budget, and to beat an OFDM control that
+        sees the same channel without ICI cancellation
+        ($0.055$ versus $0.253$ at \SI{30}{\decibel}, $300$ trials);
+  \item image a two-way radar self-echo whose $R^{-4}$ budget sits
+        $\approx\SI{25}{\decibel}$ below the communication link, with
+        a quarter-bin high-SNR bias (\SI{2.68}{\metre} RMSE,
+        \SI{0.27}{\metre} IQR) and an explicit CRLB gap
+        (factor $\approx 9.5$);
+  \item track two real DeepSense Arizona highway trajectories, with a
+        Kalman smoother that uses Phase-1 MAE as measurement noise,
+        plus a GPS-steered 8-element ULA and measured beam-sweep power;
+  \item \textbf{predict} relative velocity from GPS history with CV RMSE
+        $\approx\SI{0.75}{\metre\per\second}$ (IMM $0.43$ / $0.52$) and
+        pre-compensate the OTFS waveform before the channel with
+        branch-matched ramps, adding the known Doppler back at the radar
+        estimator.  That is the architectural novelty.  Communication BER
+        moves only modestly.  Two-way radar RMSE on Scenario~38 is no
+        longer broken by a one-way/two-way conversion bug
+        ($4.589$ versus $4.192$\,\si{\metre} baseline);
+  \item \textbf{Phase~4 (measured, 22~Aug~2026, sin/cos + hybrid):} on
+        held-out Scenario~39 a 32-element array still needs pointing, but
+        lag-1 GPS azimuth already does it (C2 BER $3.61{\times}10^{-2}$,
+        AF $-0.03$\,dB).  The from-scratch GRU pointer trails lag-1
+        (C4 BER $0.113$, AF $-3.44$\,dB, online az RMSE
+        \SI{1.64}{\degree}) after the unit-circle encoding fix removed
+        the previous $38^\circ$ / $-13.6$\,dB collapse.  Linear CTR
+        matches lag-1.  The hybrid residual CTR+GRU recovers AF
+        (C4 BER $3.61{\times}10^{-2}$, AF $-0.02$\,dB, az
+        \SI{0.13}{\degree}) and C5 unified hybrid BER
+        $3.05{\times}10^{-2}$ undercuts C2 --- the positive DeepSense
+        Phase~4 result.  Urban-only 38$\to$39 nearly ties lag-1 for the
+        raw GRU; single-horizon retrain does not.
+\end{itemize}
+
+The remaining BER floor, the CRLB gap, the blockage RMSE tail, the
+adaptive-ridge over-regularization, the fact that damped IC does not
+beat linear MMSE here, and the fact that an accurate GPS forecast does
+not by itself produce centimetre radar RMSE are the results.  They are
+what a 28\,GHz, 15.36\,MHz, uncoded, two-receiver, GPS-predictive
+ISAC PHY actually does.
+
+%==============================================================================
+\appendix
+\section{Complete Parameter Dump}
+\label{app:params}
+
+Values below are produced by \texttt{SimConfig.summary()} at the
+default design point $R=\SI{45}{\metre}$, $v=\SI{120}{\kilo\metre\per\hour}$.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Quantity & Value \\
+\midrule
+Name & mmWave-V2V-OTFS-ISAC \\
+Carrier & \SI{28.00}{\giga\hertz} \\
+Bandwidth & \SI{15.360}{\mega\hertz} ($M{=}256$, $\Delta f{=}\SI{60}{\kilo\hertz}$) \\
+OTFS grid & $256$ delay $\times$ $64$ Doppler \\
+CP & 30 samples (\SI{1.95}{\micro\second}) \\
+Frame duration & \SI{1.192}{\milli\second} \\
+Target & \SI{45.0}{\metre} @ \SI{120}{\kilo\metre\per\hour}
+         (\SI{33.33}{\metre\per\second}) \\
+Comm one-way delay / Doppler & \SI{150.10}{\nano\second} ($2.306$ bins),
+         \SI{3113}{\hertz} ($3.710$ bins) \\
+Radar two-way delay / Doppler & \SI{300.21}{\nano\second} ($4.611$ bins),
+         \SI{6227}{\hertz} ($7.420$ bins) \\
+Range resolution & \SI{9.76}{\metre}/bin (sub-bin interpolation used) \\
+Velocity resolution & \SI{4.49}{\metre\per\second}/bin \\
+Delay spread DS & \SI{100}{\nano\second} (14 TDL-D taps on COMM) \\
+UMi LOS PL & \SI{96.1}{\decibel} @ \SI{45}{\metre} \\
+Shadow / blockage & $\sigma_{\mathrm{SF}}=\SI{4}{\decibel}$,
+         blockage off ($p{=}0.15$, extra \SI{20}{\decibel}) \\
+RCS, $G_t/G_r$ & \SI{50}{\metre\squared}, \SI{15}{\dBi}/\SI{15}{\dBi} \\
+Noise & NF~\SI{7}{\decibel}, $T{=}\SI{290}{\kelvin}$,
+        $N_0 f_s \approx \SI{3.08e-13}{\watt}$ \\
+$P_{\mathrm{tx}}$ @ 20\,dB SNR & \SI{1.24e-4}{\watt},
+  radar SNR \SI{-5.5}{\decibel} \\
+Pilot & loc $(128,32)$, boost \SI{25}{\decibel},
+        guard $\pm 40/\pm 24$ \\
+CSI comm / radar & delay $0{\ldots}28$ / $\pm 11$;
+        delay $0{\ldots}11$ / $\pm 16$ \\
+GPS predictor & \SI{10}{\hertz} update, \SI{100}{\milli\second} horizon \\
+Phase~3 pre-comp & split ramps; radar offset $2\fDhat$ \\
+Equalizer & iterative on ($N{=}5$), $\lambda{=}0.10$,
+            adaptive ridge on (polynomial mode) \\
+Monte Carlo default & 300 frames $\times$ SNR $-10$ to $+30$\,dB \\
+Empirical SNR / frames & \SI{20}{\decibel} / 500 per scenario (Phase~2) \\
+Phase~3 replay / BER sweep & 220 frames (3 warmup); 100 frames S36 SNR sweep \\
+Phase~4 GRU & horizon-conditioned 2-layer, hidden 64, window 30 \\
+Phase~4 hybrid & residual CTR+GRU (\texttt{gps\_gru\_hybrid.pth}) \\
+Phase~4 ULA / eval & $N{=}32$; train S36+S38 / test S39; GRU / CTR / hybrid \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{TDL-D Tap Table}
+\label{app:tdl}
+
+3GPP TR~38.901 Table~7.7.2-4 as hard-coded in \texttt{src/config.py}.
+Communication delays in the simulator are
+$\tau_i^{\mathrm{c}} = R/c + \delta_i\cdot\mathrm{DS}$ with
+$\mathrm{DS}=\SI{100}{\nano\second}$.  The radar self-echo is a
+separate single tap at $2R/c$ and is not in this table.
+
+\begin{center}
+\begin{tabular}{@{}rrrl@{}}
+\toprule
+Tap $i$ & $\delta_i$ (norm.) & Power (dB) & Role on the \emph{comm} link \\
+\midrule
+0  & 0.000  & $-0.2$  & LOS, one-way Doppler, K-factor \SI{13.3}{\decibel} \\
+1  & 0.000  & $-13.5$ & co-located Rayleigh, same Doppler as tap 0 \\
+2  & 0.035  & $-18.8$ & Jakes clutter, $\nu_{\max}=v f_c/c$ \\
+3  & 0.612  & $-21.0$ & Jakes clutter \\
+4  & 1.363  & $-22.8$ & Jakes clutter \\
+5  & 1.405  & $-17.9$ & Jakes clutter \\
+6  & 1.804  & $-20.1$ & Jakes clutter \\
+7  & 2.596  & $-21.9$ & Jakes clutter \\
+8  & 1.775  & $-22.9$ & Jakes clutter \\
+9  & 4.042  & $-27.8$ & Jakes clutter \\
+10 & 7.937  & $-23.6$ & Jakes clutter \\
+11 & 9.424  & $-24.8$ & Jakes clutter \\
+12 & 9.708  & $-30.0$ & Jakes clutter \\
+13 & 12.525 & $-27.7$ & Jakes clutter \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Key Source Locations}
+\label{app:src}
+
+\begin{center}
+\begin{tabular}{@{}p{0.42\linewidth}p{0.50\linewidth}@{}}
+\toprule
+File / symbol & Responsibility \\
+\midrule
+\texttt{SimConfig} & every number in Appendix~\ref{app:params} \\
+\texttt{isfft} / \texttt{sfft} & symplectic pair \\
+\texttt{heisenberg} / \texttt{wigner} & OFDM+CP pair (shared with baseline) \\
+\texttt{OTFSModulator.modulate} & DD resource map + waveform \\
+\texttt{OFDMModulator} / \texttt{equalize\_ofdm} & Figure~\ref{fig:ber} dashed curve \\
+\texttt{HighMobilityChannel.apply} & two-receiver fade, $k_BTF f_s$ \\
+\texttt{apply\_with\_precomp} & shared one-way ramp then \texttt{apply} \\
+\texttt{apply\_with\_split\_precomp} & branch-matched $-\fDhat$, $-2\fDhat$ \\
+\texttt{estimate\_radar\_parameters} & $(\Rhat,\vhat)$ from $Y_{\mathrm{r}}$ + offset \\
+\texttt{iterative\_dd\_equalize} & damped PIC \\
+\texttt{crlb\_range\_velocity} & dashed lines on Figure~\ref{fig:rmse} \\
+\texttt{ConstantVelocityKalmanFilter} & blue curves on Figures~\ref{fig:s36},~\ref{fig:s38} \\
+\texttt{GPSAggregator} & Figure~\ref{fig:gpsheat}, HDF5 trajectories \\
+\texttt{GPSVelocityPredictor} & Figure~\ref{fig:predacc}, $\fDhat$ \\
+\texttt{IMMVelocityPredictor} & Figures~\ref{fig:predacc}--\ref{fig:immgate} \\
+\texttt{run\_monte\_carlo} & Table~\ref{tab:mc}, Figures~\ref{fig:dd}--\ref{fig:rmse} \\
+\texttt{run\_empirical\_validation} & Figures~\ref{fig:s36}--\ref{fig:snr38} \\
+\texttt{run\_predictive\_replay} & Table~\ref{tab:phase3} CV rows, Figures~\ref{fig:predrmse},~\ref{fig:predacc} \\
+\texttt{run\_predictive\_replay\_regime\_aware} & Table~\ref{tab:phase3} IMM rows, Figures~\ref{fig:immrmse},~\ref{fig:immgate} \\
+\texttt{apply\_with\_unified\_precomp} & beam + $P_{\mathrm{tx}}$ + Doppler from forecast \\
+\texttt{data\_generator} / \texttt{ml\_predictor} & GPS windows, GRU, \texttt{MLKinematicPredictor} \\
+\texttt{hybrid\_predictor} & residual CTR+GRU, \texttt{HybridKinematicPredictor} \\
+\texttt{run\_control\_replay} & Table~\ref{tab:phase4}, Figures~\ref{fig:beamgain}--\ref{fig:azerr} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section*{How to compile this report}
+
+From the \texttt{docs/} directory, with a standard TeX Live / MiKTeX
+installation.  Two passes resolve the table of contents.  The
+\texttt{\_rebuild} jobname is the PDF this campaign ships:
+
+\begin{lstlisting}[language=bash]
+pdflatex -interaction=nonstopmode OTFS_V2V_ISAC_Technical_Report.tex
+pdflatex -interaction=nonstopmode OTFS_V2V_ISAC_Technical_Report.tex
+pdflatex -jobname=OTFS_V2V_ISAC_Technical_Report_rebuild -interaction=nonstopmode OTFS_V2V_ISAC_Technical_Report.tex
+pdflatex -jobname=OTFS_V2V_ISAC_Technical_Report_rebuild -interaction=nonstopmode OTFS_V2V_ISAC_Technical_Report.tex
+\end{lstlisting}
+Figures are loaded from \texttt{../results/figures/} (fig1--fig25 from
+the 22~August~2026 full campaign).
+
+\end{document}

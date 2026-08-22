@@ -1,0 +1,52 @@
+{
+  "feature_mean": [
+    43.98665624826874,
+    0.08459002767961242,
+    -0.0041075393410256985,
+    -0.026305804502762316,
+    0.00015233501421085176
+  ],
+  "feature_std": [
+    48.85718324898259,
+    4.975983806017654,
+    0.7712456795061023,
+    0.6359805300585897,
+    6.822493950757134
+  ],
+  "hidden_size": 64,
+  "n_layers": 2,
+  "input_dim": 5,
+  "target_dim": 4,
+  "epochs": 25,
+  "n_train": 150927,
+  "horizon_conditioned": true,
+  "horizon_ref_s": 0.1,
+  "azimuth_encoding": "sincos",
+  "predictor_kind": "hybrid_residual_ctr",
+  "rate_window": 5,
+  "gps_dt_s": 0.1,
+  "cross_scenario": {
+    "train36plus38_test39_hybrid": {
+      "hybrid_range_rmse_m": 1.1321186794178175,
+      "hybrid_velocity_rmse_mps": 2.246354248421476,
+      "hybrid_azimuth_rmse_deg": 3.6801453277372973,
+      "linear_only_range_rmse_m": 1.3220828723353708,
+      "linear_only_velocity_rmse_mps": 3.8630907444539346,
+      "linear_only_azimuth_rmse_deg": 3.675287231179472,
+      "n": 50673.0
+    },
+    "train36plus38_test39_multih": {
+      "range_rmse_m": 1.2204085444220651,
+      "velocity_rmse_mps": 2.1378626882448915,
+      "azimuth_rmse_deg": 4.234522616012627,
+      "n": 50673.0
+    }
+  },
+  "final_history": [
+    {
+      "epoch": 25.0,
+      "loss": 21.086096047546903,
+      "val_loss": 10.682793617248535
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+# Huge / non-source (compact pack for web AI upload)
+.venv/
+__pycache__/
+otfs_v2v_isac_fixes/
+repomix-output.xml
+repomix-output.md
+repomix-compact.md
+repomix-compact.xml
+
+# Raw DeepSense GPS dumps and binaries
+scenario 36/
+scenario 38/
+data/*.h5
+*.mat
+*.zip
+*.png
+*.pdf
+*.npz
+*.h5
+
+results/figures/
+results/*.npz
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc
+docs/*.synctex.gz
+docs/*.pdf
